@@ -107,10 +107,7 @@ final class SelectionMonitor: ObservableObject {
             }
         }
 
-        scrollMonitor = NSEvent.addGlobalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
-            let deltaX = event.scrollingDeltaX
-            let deltaY = event.scrollingDeltaY
-            let isPrecise = event.hasPreciseScrollingDeltas
+        scrollMonitor = NSEvent.addGlobalMonitorForEvents(matching: .scrollWheel) { [weak self] _ in
             let mouseLoc = NSEvent.mouseLocation
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -130,33 +127,19 @@ final class SelectionMonitor: ObservableObject {
                     return
                 }
 
-                // Immediate 1:1 delta move for zero-stutter 120Hz tracking
-                if isPrecise, let prev = self.lastTrackedAnchor, (deltaX != 0 || deltaY != 0) {
-                    let next = NSPoint(x: prev.x + deltaX, y: prev.y - deltaY)
-                    self.lastTrackedAnchor = next
-                    if let clip = self.lastTrackedClipRect,
-                       next.y < clip.minY || next.y > clip.maxY {
-                        self.onScrollVisibilityChanged?(false)
-                    } else {
-                        self.onSelectionMoved?(next, nil)
-                    }
-                }
-
-                // Periodic background AX sync + occlusion check (10Hz) to stay locked & respect hierarchy
                 let now = ProcessInfo.processInfo.systemUptime
-                if now - self.lastScrollAXQueryTime >= 0.10 {
+                if now - self.lastScrollAXQueryTime >= 0.016 {
                     self.lastScrollAXQueryTime = now
-                    self.syncTrackedBoundsAsync(from: element)
+                    self.syncTrackedBoundsAsync(from: element, checkOcclusion: false)
                 }
 
-                // Final exact AX snap once scrolling settles
                 self.scrollSettleWorkItem?.cancel()
                 let settle = DispatchWorkItem { [weak self] in
                     guard let self, let el = self.lastTrackedElement else { return }
-                    self.syncTrackedBoundsAsync(from: el)
+                    self.syncTrackedBoundsAsync(from: el, checkOcclusion: true)
                 }
                 self.scrollSettleWorkItem = settle
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.06, execute: settle)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: settle)
             }
         }
 
@@ -186,9 +169,9 @@ final class SelectionMonitor: ObservableObject {
         lastTrackedClipRect = nil
     }
 
-    private func syncTrackedBoundsAsync(from element: AXUIElement) {
-        guard !isScrollQueryInFlight,
-              let pid = lastTrackedPID else { return }
+    private func syncTrackedBoundsAsync(from element: AXUIElement, checkOcclusion: Bool) {
+        if !checkOcclusion && isScrollQueryInFlight { return }
+        guard let pid = lastTrackedPID else { return }
         let usesMarker = lastTrackedUsesMarkerRange
         let clipRect = lastTrackedClipRect ?? lastTrackedWindowFrame
         let ownPID = ProcessInfo.processInfo.processIdentifier
@@ -200,10 +183,14 @@ final class SelectionMonitor: ObservableObject {
             var visible = false
             if let rect {
                 let inClip = clipRect.map { $0.intersects(rect) } ?? true
-                let center = NSPoint(x: rect.midX, y: rect.midY)
-                let windowOccluded = Self.isPointOccludedByAnotherWindow(center, ownerPID: pid, ownPID: ownPID)
-                let siblingOccluded = !usesMarker && Self.isPointOccludedBySiblingElement(center, ownerPID: pid, trackedElement: element)
-                visible = inClip && !windowOccluded && !siblingOccluded
+                if inClip && checkOcclusion {
+                    let center = NSPoint(x: rect.midX, y: rect.midY)
+                    let windowOccluded = Self.isPointOccludedByAnotherWindow(center, ownerPID: pid, ownPID: ownPID)
+                    let siblingOccluded = !usesMarker && Self.isPointOccludedBySiblingElement(center, ownerPID: pid, trackedElement: element)
+                    visible = !windowOccluded && !siblingOccluded
+                } else {
+                    visible = inClip
+                }
             }
 
             Task { @MainActor [weak self] in
