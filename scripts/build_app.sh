@@ -89,7 +89,16 @@ EOF
 
 echo -n "APPL????" > "$CONTENTS_DIR/PkgInfo"
 
-echo "Signing Selection.app (ad-hoc)..."
-codesign --force --deep --sign - "$APP_DIR"
+SIGN_ID="${CODESIGN_IDENTITY:-}"
+if [ -z "$SIGN_ID" ]; then
+    SIGN_ID="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/1\)/ {print $2; exit}')"
+fi
+if [ -n "$SIGN_ID" ]; then
+    echo "Signing Selection.app with identity: $SIGN_ID"
+    codesign --force --deep --sign "$SIGN_ID" "$APP_DIR"
+else
+    echo "Signing Selection.app (ad-hoc)..."
+    codesign --force --deep --sign - "$APP_DIR"
+fi
 
 echo "Done! App bundle created at: $APP_DIR"
