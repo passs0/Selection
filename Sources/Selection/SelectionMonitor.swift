@@ -27,6 +27,7 @@ final class SelectionMonitor: ObservableObject {
     private var mouseDownDragChangeCount: Int = 0
     private var isEnabled: Bool = true
     private var pendingWorkItem: DispatchWorkItem?
+    private var scrollSettleWorkItem: DispatchWorkItem?
     private var isReadingSelection = false
     private var lastTrackedElement: AXUIElement?
     private var lastTrackedAnchor: NSPoint?
@@ -101,15 +102,12 @@ final class SelectionMonitor: ObservableObject {
             }
         }
 
-        scrollMonitor = NSEvent.addGlobalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
-            let deltaY = event.scrollingDeltaY
-            let deltaX = event.scrollingDeltaX
-            let isPrecise = event.hasPreciseScrollingDeltas
+        scrollMonitor = NSEvent.addGlobalMonitorForEvents(matching: .scrollWheel) { [weak self] _ in
             let mouseLoc = NSEvent.mouseLocation
             Task { @MainActor [weak self] in
                 guard let self, self.isPanelVisible?() == true else { return }
 
-                // Only track scroll if the user is scrolling inside the tracked app/window
+                // Only react to scrolling inside the tracked app/window
                 if let trackedPID = self.lastTrackedPID,
                    NSWorkspace.shared.frontmostApplication?.processIdentifier != trackedPID {
                     return
@@ -118,33 +116,27 @@ final class SelectionMonitor: ObservableObject {
                     return
                 }
 
-                if let element = self.lastTrackedElement {
-                    let now = ProcessInfo.processInfo.systemUptime
-                    guard now - self.lastScrollAXQueryTime >= 0.016 else { return }
-                    self.lastScrollAXQueryTime = now
-
-                    if let rect = self.readSelectionBounds(from: element) {
-                        if let winFrame = self.lastTrackedWindowFrame, !winFrame.intersects(rect) {
-                            self.clearTracking()
-                            self.onDismissRequested?()
-                            return
-                        }
-                        let anchor = NSPoint(x: rect.midX, y: rect.minY)
-                        self.lastTrackedAnchor = anchor
-                        self.onSelectionMoved?(anchor, rect)
-                    }
-                } else if let prev = self.lastTrackedAnchor {
-                    // AppKit Y increases upward; positive scrollingDeltaY moves content downward on screen -> decrease Y
-                    let scale: CGFloat = isPrecise ? 1.0 : 12.0
-                    let next = NSPoint(x: prev.x + deltaX * scale, y: prev.y - deltaY * scale)
-                    if let winFrame = self.lastTrackedWindowFrame, !winFrame.contains(next) {
-                        self.clearTracking()
-                        self.onDismissRequested?()
-                        return
-                    }
-                    self.lastTrackedAnchor = next
-                    self.onSelectionMoved?(next, nil)
+                guard let element = self.lastTrackedElement else {
+                    // App does not expose live AX text bounds — dismiss instead of drifting
+                    self.clearTracking()
+                    self.onDismissRequested?()
+                    return
                 }
+
+                let now = ProcessInfo.processInfo.systemUptime
+                if now - self.lastScrollAXQueryTime >= 0.016 {
+                    self.lastScrollAXQueryTime = now
+                    self.syncTrackedBounds(from: element)
+                }
+
+                // Also re-sync once smooth/momentum scrolling settles
+                self.scrollSettleWorkItem?.cancel()
+                let settle = DispatchWorkItem { [weak self] in
+                    guard let self, self.isPanelVisible?() == true, let el = self.lastTrackedElement else { return }
+                    self.syncTrackedBounds(from: el)
+                }
+                self.scrollSettleWorkItem = settle
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: settle)
             }
         }
 
@@ -164,10 +156,28 @@ final class SelectionMonitor: ObservableObject {
     }
 
     private func clearTracking() {
+        scrollSettleWorkItem?.cancel()
+        scrollSettleWorkItem = nil
         lastTrackedElement = nil
         lastTrackedAnchor = nil
         lastTrackedPID = nil
         lastTrackedWindowFrame = nil
+    }
+
+    private func syncTrackedBounds(from element: AXUIElement) {
+        guard let rect = readSelectionBounds(from: element) else {
+            clearTracking()
+            onDismissRequested?()
+            return
+        }
+        if let winFrame = lastTrackedWindowFrame, !winFrame.intersects(rect) {
+            clearTracking()
+            onDismissRequested?()
+            return
+        }
+        let anchor = NSPoint(x: rect.midX, y: rect.minY)
+        lastTrackedAnchor = anchor
+        onSelectionMoved?(anchor, rect)
     }
 
     func stop() {
@@ -351,31 +361,50 @@ final class SelectionMonitor: ObservableObject {
     }
 
     private func readSelectionBounds(from element: AXUIElement) -> NSRect? {
+        // 1. Native Cocoa text views (AXSelectedTextRange + AXBoundsForRange)
         var rangeRef: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &rangeRef) == .success,
-              let rangeValue = rangeRef else {
-            return nil
+        if AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &rangeRef) == .success,
+           let rangeValue = rangeRef {
+            var boundsRef: CFTypeRef?
+            if AXUIElementCopyParameterizedAttributeValue(
+                element,
+                kAXBoundsForRangeParameterizedAttribute as CFString,
+                rangeValue,
+                &boundsRef
+            ) == .success, let boundsValue = boundsRef,
+               let rect = convertAXRectValue(boundsValue) {
+                return rect
+            }
         }
 
-        var boundsRef: CFTypeRef?
-        guard AXUIElementCopyParameterizedAttributeValue(
-            element,
-            kAXBoundsForRangeParameterizedAttribute as CFString,
-            rangeValue,
-            &boundsRef
-        ) == .success, let boundsValue = boundsRef else {
-            return nil
+        // 2. WebKit / Safari / Chromium / Electron (AXSelectedTextMarkerRange + AXBoundsForTextMarkerRange)
+        var markerRangeRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(element, "AXSelectedTextMarkerRange" as CFString, &markerRangeRef) == .success,
+           let markerRange = markerRangeRef {
+            var boundsRef: CFTypeRef?
+            if AXUIElementCopyParameterizedAttributeValue(
+                element,
+                "AXBoundsForTextMarkerRange" as CFString,
+                markerRange,
+                &boundsRef
+            ) == .success, let boundsValue = boundsRef,
+               let rect = convertAXRectValue(boundsValue) {
+                return rect
+            }
         }
 
+        return nil
+    }
+
+    private func convertAXRectValue(_ value: CFTypeRef) -> NSRect? {
         var axRect = CGRect.zero
-        guard AXValueGetValue(boundsValue as! AXValue, .cgRect, &axRect),
+        guard AXValueGetValue(value as! AXValue, .cgRect, &axRect),
               axRect.origin.x.isFinite, axRect.origin.y.isFinite,
               axRect.width.isFinite, axRect.height.isFinite,
               axRect.width > 0 || axRect.height > 0,
               !(axRect.origin.x == 0 && axRect.origin.y == 0) else {
             return nil
         }
-
         guard let primaryHeight = NSScreen.screens.first?.frame.height else { return nil }
         let appKitY = primaryHeight - axRect.origin.y - axRect.size.height
         return NSRect(x: axRect.origin.x, y: appKitY, width: axRect.size.width, height: axRect.size.height)
