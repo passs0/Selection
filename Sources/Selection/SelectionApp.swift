@@ -31,6 +31,9 @@ final class SelectionApp: NSObject, NSApplicationDelegate {
         monitor.onSelectionMoved = { [weak self] anchor, rect in
             self?.panelController.updatePosition(anchor: anchor, selectionRect: rect)
         }
+        monitor.onScrollVisibilityChanged = { [weak self] visible in
+            self?.panelController.setScrollVisible(visible)
+        }
         monitor.onDismissRequested = { [weak self] in
             self?.panelController.dismiss()
         }

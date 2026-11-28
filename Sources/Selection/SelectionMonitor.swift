@@ -14,6 +14,7 @@ final class SelectionMonitor: ObservableObject {
 
     var onSelectionDetected: ((TextSelectionEvent) -> Void)?
     var onSelectionMoved: ((NSPoint, NSRect?) -> Void)?
+    var onScrollVisibilityChanged: ((Bool) -> Void)?
     var onDismissRequested: (() -> Void)?
     var isPanelVisible: (() -> Bool)?
 
@@ -105,7 +106,9 @@ final class SelectionMonitor: ObservableObject {
         scrollMonitor = NSEvent.addGlobalMonitorForEvents(matching: .scrollWheel) { [weak self] _ in
             let mouseLoc = NSEvent.mouseLocation
             Task { @MainActor [weak self] in
-                guard let self, self.isPanelVisible?() == true else { return }
+                guard let self else { return }
+                // Track if panel is visible OR temporarily hidden off-screen while still tracking an element
+                guard self.isPanelVisible?() == true || self.lastTrackedElement != nil else { return }
 
                 // Only react to scrolling inside the tracked app/window
                 if let trackedPID = self.lastTrackedPID,
@@ -132,7 +135,7 @@ final class SelectionMonitor: ObservableObject {
                 // Also re-sync once smooth/momentum scrolling settles
                 self.scrollSettleWorkItem?.cancel()
                 let settle = DispatchWorkItem { [weak self] in
-                    guard let self, self.isPanelVisible?() == true, let el = self.lastTrackedElement else { return }
+                    guard let self, let el = self.lastTrackedElement else { return }
                     self.syncTrackedBounds(from: el)
                 }
                 self.scrollSettleWorkItem = settle
@@ -166,17 +169,16 @@ final class SelectionMonitor: ObservableObject {
 
     private func syncTrackedBounds(from element: AXUIElement) {
         guard let rect = readSelectionBounds(from: element) else {
-            clearTracking()
-            onDismissRequested?()
+            onScrollVisibilityChanged?(false)
             return
         }
         if let winFrame = lastTrackedWindowFrame, !winFrame.intersects(rect) {
-            clearTracking()
-            onDismissRequested?()
+            onScrollVisibilityChanged?(false)
             return
         }
         let anchor = NSPoint(x: rect.midX, y: rect.minY)
         lastTrackedAnchor = anchor
+        onScrollVisibilityChanged?(true)
         onSelectionMoved?(anchor, rect)
     }
 
@@ -251,11 +253,24 @@ final class SelectionMonitor: ObservableObject {
                 guard let self else { return }
                 self.isReadingSelection = false
                 if let copiedEvent {
-                    self.lastTrackedElement = nil
-                    self.lastTrackedAnchor = copiedEvent.anchorPoint
-                    self.lastTrackedPID = frontApp.processIdentifier
-                    self.lastTrackedWindowFrame = windowFrame
-                    self.onSelectionDetected?(copiedEvent)
+                    if let (trackedEl, trackedRect) = self.findLiveBoundsElement(for: frontApp, near: copiedEvent.anchorPoint) {
+                        self.lastTrackedElement = trackedEl
+                        self.lastTrackedAnchor = NSPoint(x: trackedRect.midX, y: trackedRect.minY)
+                        self.lastTrackedPID = frontApp.processIdentifier
+                        self.lastTrackedWindowFrame = windowFrame
+                        self.onSelectionDetected?(TextSelectionEvent(
+                            text: copiedEvent.text,
+                            anchorPoint: NSPoint(x: trackedRect.midX, y: trackedRect.minY),
+                            selectionRect: trackedRect,
+                            frontmostBundleID: copiedEvent.frontmostBundleID
+                        ))
+                    } else {
+                        self.lastTrackedElement = nil
+                        self.lastTrackedAnchor = copiedEvent.anchorPoint
+                        self.lastTrackedPID = frontApp.processIdentifier
+                        self.lastTrackedWindowFrame = windowFrame
+                        self.onSelectionDetected?(copiedEvent)
+                    }
                 } else if allowClipboardFallback,
                           let existing = NSPasteboard.general.string(forType: .string),
                           !existing.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -329,6 +344,20 @@ final class SelectionMonitor: ObservableObject {
         return nil
     }
 
+    private func findLiveBoundsElement(for frontApp: NSRunningApplication, near fallbackPoint: NSPoint) -> (AXUIElement, NSRect)? {
+        let appElement = AXUIElementCreateApplication(frontApp.processIdentifier)
+        var focusedRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(appElement, kAXFocusedUIElementAttribute as CFString, &focusedRef) == .success,
+           let focused = focusedRef {
+            let el = focused as! AXUIElement
+            if let rect = readSelectionBounds(from: el),
+               hypot(rect.midX - fallbackPoint.x, rect.midY - fallbackPoint.y) < 420 {
+                return (el, rect)
+            }
+        }
+        return nil
+    }
+
     private func extractSelectedText(from element: AXUIElement, bundleID: String?, fallbackPoint: NSPoint) -> TextSelectionEvent? {
         var selectedTextRef: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, kAXSelectedTextAttribute as CFString, &selectedTextRef) == .success,
@@ -361,35 +390,48 @@ final class SelectionMonitor: ObservableObject {
     }
 
     private func readSelectionBounds(from element: AXUIElement) -> NSRect? {
-        // 1. Native Cocoa text views (AXSelectedTextRange + AXBoundsForRange)
-        var rangeRef: CFTypeRef?
-        if AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &rangeRef) == .success,
-           let rangeValue = rangeRef {
-            var boundsRef: CFTypeRef?
-            if AXUIElementCopyParameterizedAttributeValue(
-                element,
-                kAXBoundsForRangeParameterizedAttribute as CFString,
-                rangeValue,
-                &boundsRef
-            ) == .success, let boundsValue = boundsRef,
-               let rect = convertAXRectValue(boundsValue) {
-                return rect
-            }
-        }
+        var current: AXUIElement? = element
+        for _ in 0..<6 {
+            guard let el = current else { break }
 
-        // 2. WebKit / Safari / Chromium / Electron (AXSelectedTextMarkerRange + AXBoundsForTextMarkerRange)
-        var markerRangeRef: CFTypeRef?
-        if AXUIElementCopyAttributeValue(element, "AXSelectedTextMarkerRange" as CFString, &markerRangeRef) == .success,
-           let markerRange = markerRangeRef {
-            var boundsRef: CFTypeRef?
-            if AXUIElementCopyParameterizedAttributeValue(
-                element,
-                "AXBoundsForTextMarkerRange" as CFString,
-                markerRange,
-                &boundsRef
-            ) == .success, let boundsValue = boundsRef,
-               let rect = convertAXRectValue(boundsValue) {
-                return rect
+            // 1. Native Cocoa text views (AXSelectedTextRange + AXBoundsForRange)
+            var rangeRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(el, kAXSelectedTextRangeAttribute as CFString, &rangeRef) == .success,
+               let rangeValue = rangeRef {
+                var boundsRef: CFTypeRef?
+                if AXUIElementCopyParameterizedAttributeValue(
+                    el,
+                    kAXBoundsForRangeParameterizedAttribute as CFString,
+                    rangeValue,
+                    &boundsRef
+                ) == .success, let boundsValue = boundsRef,
+                   let rect = convertAXRectValue(boundsValue) {
+                    return rect
+                }
+            }
+
+            // 2. WebKit / Safari / Chromium / Electron (AXSelectedTextMarkerRange + AXBoundsForTextMarkerRange)
+            var markerRangeRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(el, "AXSelectedTextMarkerRange" as CFString, &markerRangeRef) == .success,
+               let markerRange = markerRangeRef {
+                var boundsRef: CFTypeRef?
+                if AXUIElementCopyParameterizedAttributeValue(
+                    el,
+                    "AXBoundsForTextMarkerRange" as CFString,
+                    markerRange,
+                    &boundsRef
+                ) == .success, let boundsValue = boundsRef,
+                   let rect = convertAXRectValue(boundsValue) {
+                    return rect
+                }
+            }
+
+            var parentRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(el, kAXParentAttribute as CFString, &parentRef) == .success,
+               let parent = parentRef {
+                current = (parent as! AXUIElement)
+            } else {
+                break
             }
         }
 

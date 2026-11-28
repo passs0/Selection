@@ -57,7 +57,7 @@ final class FloatingPanelController: NSObject {
     }
 
     func updatePosition(anchor: NSPoint, selectionRect: NSRect?) {
-        guard let panel, panel.isVisible else { return }
+        guard let panel else { return }
         lastAnchor = anchor
         lastSelectionRect = selectionRect
         if let rect = selectionRect {
@@ -68,10 +68,26 @@ final class FloatingPanelController: NSObject {
         let screen = NSScreen.screens.first(where: { $0.frame.contains(anchor) }) ?? NSScreen.main
         if let visibleFrame = screen?.visibleFrame,
            anchor.y < visibleFrame.minY - 8 || anchor.y > visibleFrame.maxY + 8 {
-            dismiss(immediate: true)
+            panel.orderOut(nil)
             return
         }
+        if !panel.isVisible {
+            panel.alphaValue = 1
+            panel.orderFrontRegardless()
+        }
         resizePanelKeepingAnchor()
+    }
+
+    func setScrollVisible(_ visible: Bool) {
+        guard let panel else { return }
+        if visible {
+            if !panel.isVisible {
+                panel.alphaValue = 1
+                panel.orderFrontRegardless()
+            }
+        } else if panel.isVisible {
+            panel.orderOut(nil)
+        }
     }
 
     func dismiss(immediate: Bool = false) {
