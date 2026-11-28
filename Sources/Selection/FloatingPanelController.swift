@@ -162,6 +162,7 @@ final class FloatingPanelController: NSObject {
         panel?.orderOut(nil)
 
         guard let primaryHeight = NSScreen.screens.first?.frame.height else { return }
+        let originalPoint = CGEvent(source: nil)?.location
         let cgPoint = CGPoint(x: lastSelectionCenter.x, y: primaryHeight - lastSelectionCenter.y)
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) {
@@ -172,6 +173,9 @@ final class FloatingPanelController: NSObject {
             }
             rightDown.post(tap: .cghidEventTap)
             rightUp.post(tap: .cghidEventTap)
+            if let originalPoint {
+                CGWarpMouseCursorPosition(originalPoint)
+            }
         }
     }
 }
