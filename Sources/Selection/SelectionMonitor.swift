@@ -36,6 +36,8 @@ final class SelectionMonitor: ObservableObject {
     private var lastTrackedPID: pid_t?
     private var lastTrackedWindowFrame: NSRect?
     private var lastScrollAXQueryTime: TimeInterval = 0
+    private let axScrollQueue = DispatchQueue(label: "com.selection.ax-scroll", qos: .userInteractive)
+    private var isScrollQueryInFlight = false
 
     func start() {
         refreshAccessibilityStatus()
@@ -128,16 +130,16 @@ final class SelectionMonitor: ObservableObject {
                 }
 
                 let now = ProcessInfo.processInfo.systemUptime
-                if now - self.lastScrollAXQueryTime >= 0.008 {
+                if now - self.lastScrollAXQueryTime >= 0.016 {
                     self.lastScrollAXQueryTime = now
-                    self.syncTrackedBounds(from: element)
+                    self.syncTrackedBoundsAsync(from: element)
                 }
 
                 // Also re-sync once smooth/momentum scrolling settles
                 self.scrollSettleWorkItem?.cancel()
                 let settle = DispatchWorkItem { [weak self] in
                     guard let self, let el = self.lastTrackedElement else { return }
-                    self.syncTrackedBounds(from: el)
+                    self.syncTrackedBoundsAsync(from: el)
                 }
                 self.scrollSettleWorkItem = settle
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: settle)
@@ -169,19 +171,41 @@ final class SelectionMonitor: ObservableObject {
         lastTrackedWindowFrame = nil
     }
 
-    private func syncTrackedBounds(from element: AXUIElement) {
-        guard let rect = readBoundsFast(from: element, useMarkerRange: lastTrackedUsesMarkerRange) else {
-            onScrollVisibilityChanged?(false)
-            return
+    private func syncTrackedBoundsAsync(from element: AXUIElement) {
+        guard !isScrollQueryInFlight,
+              let pid = lastTrackedPID else { return }
+        let usesMarker = lastTrackedUsesMarkerRange
+        let fallbackWinFrame = lastTrackedWindowFrame
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        isScrollQueryInFlight = true
+
+        axScrollQueue.async { [weak self] in
+            guard let self else { return }
+            let rect = Self.readBoundsFastStatic(from: element, useMarkerRange: usesMarker)
+            let clipRect = Self.computeAncestorClipRect(from: element) ?? fallbackWinFrame
+            var visible = false
+            if let rect {
+                let inClip = clipRect.map { $0.intersects(rect) } ?? true
+                let center = NSPoint(x: rect.midX, y: rect.midY)
+                let windowOccluded = Self.isPointOccludedByAnotherWindow(center, ownerPID: pid, ownPID: ownPID)
+                let siblingOccluded = !usesMarker && Self.isPointOccludedBySiblingElement(center, ownerPID: pid, trackedElement: element)
+                visible = inClip && !windowOccluded && !siblingOccluded
+            }
+
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.isScrollQueryInFlight = false
+                guard self.lastTrackedElement != nil else { return }
+                guard visible, let rect else {
+                    self.onScrollVisibilityChanged?(false)
+                    return
+                }
+                let anchor = NSPoint(x: rect.midX, y: rect.minY)
+                self.lastTrackedAnchor = anchor
+                self.onScrollVisibilityChanged?(true)
+                self.onSelectionMoved?(anchor, rect)
+            }
         }
-        if let winFrame = lastTrackedWindowFrame, !winFrame.intersects(rect) {
-            onScrollVisibilityChanged?(false)
-            return
-        }
-        let anchor = NSPoint(x: rect.midX, y: rect.minY)
-        lastTrackedAnchor = anchor
-        onScrollVisibilityChanged?(true)
-        onSelectionMoved?(anchor, rect)
     }
 
     func stop() {
@@ -417,6 +441,10 @@ final class SelectionMonitor: ObservableObject {
     }
 
     private func readBoundsFast(from el: AXUIElement, useMarkerRange: Bool) -> NSRect? {
+        Self.readBoundsFastStatic(from: el, useMarkerRange: useMarkerRange)
+    }
+
+    nonisolated private static func readBoundsFastStatic(from el: AXUIElement, useMarkerRange: Bool) -> NSRect? {
         if !useMarkerRange {
             var rangeRef: CFTypeRef?
             if AXUIElementCopyAttributeValue(el, kAXSelectedTextRangeAttribute as CFString, &rangeRef) == .success,
@@ -428,7 +456,7 @@ final class SelectionMonitor: ObservableObject {
                     rangeValue,
                     &boundsRef
                 ) == .success, let boundsValue = boundsRef {
-                    return convertAXRectValue(boundsValue)
+                    return convertAXRectValueStatic(boundsValue)
                 }
             }
             return nil
@@ -443,14 +471,121 @@ final class SelectionMonitor: ObservableObject {
                     markerRange,
                     &boundsRef
                 ) == .success, let boundsValue = boundsRef {
-                    return convertAXRectValue(boundsValue)
+                    return convertAXRectValueStatic(boundsValue)
                 }
             }
             return nil
         }
     }
 
+    nonisolated private static func computeAncestorClipRect(from element: AXUIElement) -> NSRect? {
+        var clipRect: NSRect?
+        var current: AXUIElement? = element
+        for _ in 0..<10 {
+            guard let el = current else { break }
+            var roleRef: CFTypeRef?
+            let role = (AXUIElementCopyAttributeValue(el, kAXRoleAttribute as CFString, &roleRef) == .success)
+                ? (roleRef as? String)
+                : nil
+
+            if let role, ["AXScrollArea", "AXWebArea", "AXSplitGroup", "AXWindow", "AXSheet", "AXPopover"].contains(role),
+               let frame = readElementFrameStatic(el) {
+                clipRect = clipRect.map { $0.intersection(frame) } ?? frame
+            }
+
+            var parentRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(el, kAXParentAttribute as CFString, &parentRef) == .success,
+               let parent = parentRef {
+                current = (parent as! AXUIElement)
+            } else {
+                break
+            }
+        }
+        return clipRect
+    }
+
+    nonisolated private static func readElementFrameStatic(_ element: AXUIElement) -> NSRect? {
+        var posRef: CFTypeRef?
+        var sizeRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &posRef) == .success,
+              AXUIElementCopyAttributeValue(element, kAXSizeAttribute as CFString, &sizeRef) == .success,
+              let posVal = posRef, let sizeVal = sizeRef else {
+            return nil
+        }
+        var axPos = CGPoint.zero
+        var axSize = CGSize.zero
+        guard AXValueGetValue(posVal as! AXValue, .cgPoint, &axPos),
+              AXValueGetValue(sizeVal as! AXValue, .cgSize, &axSize),
+              axSize.width > 0, axSize.height > 0,
+              let primaryHeight = primaryScreenHeightStatic() else {
+            return nil
+        }
+        let appKitY = primaryHeight - axPos.y - axSize.height
+        return NSRect(x: axPos.x, y: appKitY, width: axSize.width, height: axSize.height)
+    }
+
+    nonisolated private static func isPointOccludedByAnotherWindow(_ appKitPoint: NSPoint, ownerPID: pid_t, ownPID: pid_t) -> Bool {
+        guard let primaryHeight = primaryScreenHeightStatic(),
+              let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+            return false
+        }
+        let cgPoint = CGPoint(x: appKitPoint.x, y: primaryHeight - appKitPoint.y)
+        for info in list {
+            guard let pid = info[kCGWindowOwnerPID as String] as? pid_t else { continue }
+            if pid == ownPID { continue }
+            if pid == ownerPID {
+                // Reached the owner app's frontmost window at this point — not occluded by a higher window
+                if let boundsDict = info[kCGWindowBounds as String] as? [String: Any],
+                   let rect = CGRect(dictionaryRepresentation: boundsDict as CFDictionary),
+                   rect.contains(cgPoint) {
+                    return false
+                }
+                continue
+            }
+            let layer = (info[kCGWindowLayer as String] as? Int) ?? 0
+            if layer < 0 { continue }
+            if let boundsDict = info[kCGWindowBounds as String] as? [String: Any],
+               let rect = CGRect(dictionaryRepresentation: boundsDict as CFDictionary),
+               rect.contains(cgPoint) {
+                return true
+            }
+        }
+        return false
+    }
+
+    nonisolated private static func isPointOccludedBySiblingElement(_ appKitPoint: NSPoint, ownerPID: pid_t, trackedElement: AXUIElement) -> Bool {
+        guard let primaryHeight = primaryScreenHeightStatic() else { return false }
+        let appElement = AXUIElementCreateApplication(ownerPID)
+        var hitRef: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(appElement, Float(appKitPoint.x), Float(primaryHeight - appKitPoint.y), &hitRef) == .success,
+              let hit = hitRef else {
+            return false
+        }
+        if CFEqual(hit, trackedElement) { return false }
+        var current: AXUIElement? = hit
+        for _ in 0..<5 {
+            guard let el = current else { break }
+            if CFEqual(el, trackedElement) { return false }
+            var parentRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(el, kAXParentAttribute as CFString, &parentRef) == .success,
+               let parent = parentRef {
+                current = (parent as! AXUIElement)
+            } else {
+                break
+            }
+        }
+        return true
+    }
+
+    nonisolated private static func primaryScreenHeightStatic() -> CGFloat? {
+        CGDisplayBounds(CGMainDisplayID()).height
+    }
+
     private func convertAXRectValue(_ value: CFTypeRef) -> NSRect? {
+        Self.convertAXRectValueStatic(value)
+    }
+
+    nonisolated private static func convertAXRectValueStatic(_ value: CFTypeRef) -> NSRect? {
         var axRect = CGRect.zero
         guard AXValueGetValue(value as! AXValue, .cgRect, &axRect),
               axRect.origin.x.isFinite, axRect.origin.y.isFinite,
@@ -459,7 +594,7 @@ final class SelectionMonitor: ObservableObject {
               !(axRect.origin.x == 0 && axRect.origin.y == 0) else {
             return nil
         }
-        guard let primaryHeight = NSScreen.screens.first?.frame.height else { return nil }
+        guard let primaryHeight = primaryScreenHeightStatic() else { return nil }
         let appKitY = primaryHeight - axRect.origin.y - axRect.size.height
         return NSRect(x: axRect.origin.x, y: appKitY, width: axRect.size.width, height: axRect.size.height)
     }

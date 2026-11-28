@@ -173,8 +173,19 @@ final class FloatingPanelController: NSObject {
         originY = max(visibleFrame.minY - 24, min(originY, visibleFrame.maxY - size.height + 24))
 
         let newOrigin = NSPoint(x: round(originX), y: round(originY))
-        if panel.frame.origin != newOrigin {
-            panel.setFrameOrigin(newOrigin)
+        let currentOrigin = panel.frame.origin
+        let dist = hypot(newOrigin.x - currentOrigin.x, newOrigin.y - currentOrigin.y)
+        if dist > 0.5 {
+            if dist < 120 {
+                NSAnimationContext.runAnimationGroup { ctx in
+                    ctx.duration = 0.04
+                    ctx.timingFunction = CAMediaTimingFunction(name: .linear)
+                    ctx.allowsImplicitAnimation = true
+                    panel.animator().setFrameOrigin(newOrigin)
+                }
+            } else {
+                panel.setFrameOrigin(newOrigin)
+            }
         }
     }
 
