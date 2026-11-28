@@ -75,7 +75,7 @@ final class FloatingPanelController: NSObject {
             panel.alphaValue = 1
             panel.orderFrontRegardless()
         }
-        resizePanelKeepingAnchor()
+        movePanelKeepingSize()
     }
 
     func setScrollVisible(_ visible: Bool) {
@@ -154,6 +154,28 @@ final class FloatingPanelController: NSObject {
         originY = max(visibleFrame.minY - 24, min(originY, visibleFrame.maxY - size.height + 24))
 
         panel.setFrame(NSRect(x: originX, y: originY, width: size.width, height: size.height), display: true)
+    }
+
+    private func movePanelKeepingSize() {
+        guard let panel else { return }
+        let size = panel.frame.size
+        let screen = NSScreen.screens.first(where: { $0.frame.contains(lastAnchor) }) ?? NSScreen.main
+        let visibleFrame = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+
+        var originX = lastAnchor.x - size.width / 2
+        var originY = lastAnchor.y - size.height + 24
+        if originY < visibleFrame.minY - 24 {
+            let selectionTop = lastSelectionRect?.maxY ?? (lastAnchor.y + 18)
+            originY = selectionTop - 24
+        }
+
+        originX = max(visibleFrame.minX - 24, min(originX, visibleFrame.maxX - size.width + 24))
+        originY = max(visibleFrame.minY - 24, min(originY, visibleFrame.maxY - size.height + 24))
+
+        let newOrigin = NSPoint(x: round(originX), y: round(originY))
+        if panel.frame.origin != newOrigin {
+            panel.setFrameOrigin(newOrigin)
+        }
     }
 
     // MARK: - Native App Context Menu (Right-Click)

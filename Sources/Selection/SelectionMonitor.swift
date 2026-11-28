@@ -31,6 +31,7 @@ final class SelectionMonitor: ObservableObject {
     private var scrollSettleWorkItem: DispatchWorkItem?
     private var isReadingSelection = false
     private var lastTrackedElement: AXUIElement?
+    private var lastTrackedUsesMarkerRange: Bool = false
     private var lastTrackedAnchor: NSPoint?
     private var lastTrackedPID: pid_t?
     private var lastTrackedWindowFrame: NSRect?
@@ -127,7 +128,7 @@ final class SelectionMonitor: ObservableObject {
                 }
 
                 let now = ProcessInfo.processInfo.systemUptime
-                if now - self.lastScrollAXQueryTime >= 0.016 {
+                if now - self.lastScrollAXQueryTime >= 0.008 {
                     self.lastScrollAXQueryTime = now
                     self.syncTrackedBounds(from: element)
                 }
@@ -162,13 +163,14 @@ final class SelectionMonitor: ObservableObject {
         scrollSettleWorkItem?.cancel()
         scrollSettleWorkItem = nil
         lastTrackedElement = nil
+        lastTrackedUsesMarkerRange = false
         lastTrackedAnchor = nil
         lastTrackedPID = nil
         lastTrackedWindowFrame = nil
     }
 
     private func syncTrackedBounds(from element: AXUIElement) {
-        guard let rect = readSelectionBounds(from: element) else {
+        guard let rect = readBoundsFast(from: element, useMarkerRange: lastTrackedUsesMarkerRange) else {
             onScrollVisibilityChanged?(false)
             return
         }
@@ -253,15 +255,16 @@ final class SelectionMonitor: ObservableObject {
                 guard let self else { return }
                 self.isReadingSelection = false
                 if let copiedEvent {
-                    if let (trackedEl, trackedRect) = self.findLiveBoundsElement(for: frontApp, near: copiedEvent.anchorPoint) {
-                        self.lastTrackedElement = trackedEl
-                        self.lastTrackedAnchor = NSPoint(x: trackedRect.midX, y: trackedRect.minY)
+                    if let resolved = self.findLiveBoundsElement(for: frontApp, near: copiedEvent.anchorPoint) {
+                        self.lastTrackedElement = resolved.element
+                        self.lastTrackedUsesMarkerRange = resolved.usesMarkerRange
+                        self.lastTrackedAnchor = NSPoint(x: resolved.rect.midX, y: resolved.rect.minY)
                         self.lastTrackedPID = frontApp.processIdentifier
                         self.lastTrackedWindowFrame = windowFrame
                         self.onSelectionDetected?(TextSelectionEvent(
                             text: copiedEvent.text,
-                            anchorPoint: NSPoint(x: trackedRect.midX, y: trackedRect.minY),
-                            selectionRect: trackedRect,
+                            anchorPoint: NSPoint(x: resolved.rect.midX, y: resolved.rect.minY),
+                            selectionRect: resolved.rect,
                             frontmostBundleID: copiedEvent.frontmostBundleID
                         ))
                     } else {
@@ -344,15 +347,15 @@ final class SelectionMonitor: ObservableObject {
         return nil
     }
 
-    private func findLiveBoundsElement(for frontApp: NSRunningApplication, near fallbackPoint: NSPoint) -> (AXUIElement, NSRect)? {
+    private func findLiveBoundsElement(for frontApp: NSRunningApplication, near fallbackPoint: NSPoint) -> (element: AXUIElement, rect: NSRect, usesMarkerRange: Bool)? {
         let appElement = AXUIElementCreateApplication(frontApp.processIdentifier)
         var focusedRef: CFTypeRef?
         if AXUIElementCopyAttributeValue(appElement, kAXFocusedUIElementAttribute as CFString, &focusedRef) == .success,
            let focused = focusedRef {
             let el = focused as! AXUIElement
-            if let rect = readSelectionBounds(from: el),
-               hypot(rect.midX - fallbackPoint.x, rect.midY - fallbackPoint.y) < 420 {
-                return (el, rect)
+            if let resolved = resolveSelectionBounds(from: el),
+               hypot(resolved.rect.midX - fallbackPoint.x, resolved.rect.midY - fallbackPoint.y) < 420 {
+                return resolved
             }
         }
         return nil
@@ -368,62 +371,38 @@ final class SelectionMonitor: ObservableObject {
         let trimmed = selectedText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
 
-        let rawRect = readSelectionBounds(from: element)
+        let resolved = resolveSelectionBounds(from: element)
         // Reject bogus AX bounds (e.g. (0,0) or far away from where the user selected)
-        let validRect: NSRect?
-        if let r = rawRect,
-           hypot(r.midX - fallbackPoint.x, r.midY - fallbackPoint.y) < 420 {
-            validRect = r
+        let validResolved: (element: AXUIElement, rect: NSRect, usesMarkerRange: Bool)?
+        if let r = resolved,
+           hypot(r.rect.midX - fallbackPoint.x, r.rect.midY - fallbackPoint.y) < 420 {
+            validResolved = r
         } else {
-            validRect = nil
+            validResolved = nil
         }
-        let anchor = validRect.map { NSPoint(x: $0.midX, y: $0.minY) } ?? fallbackPoint
-        lastTrackedElement = (validRect != nil) ? element : nil
+        let anchor = validResolved.map { NSPoint(x: $0.rect.midX, y: $0.rect.minY) } ?? fallbackPoint
+        lastTrackedElement = validResolved?.element
+        lastTrackedUsesMarkerRange = validResolved?.usesMarkerRange ?? false
         lastTrackedAnchor = anchor
 
         return TextSelectionEvent(
             text: selectedText,
             anchorPoint: anchor,
-            selectionRect: validRect,
+            selectionRect: validResolved?.rect,
             frontmostBundleID: bundleID
         )
     }
 
-    private func readSelectionBounds(from element: AXUIElement) -> NSRect? {
+    private func resolveSelectionBounds(from element: AXUIElement) -> (element: AXUIElement, rect: NSRect, usesMarkerRange: Bool)? {
         var current: AXUIElement? = element
         for _ in 0..<6 {
             guard let el = current else { break }
 
-            // 1. Native Cocoa text views (AXSelectedTextRange + AXBoundsForRange)
-            var rangeRef: CFTypeRef?
-            if AXUIElementCopyAttributeValue(el, kAXSelectedTextRangeAttribute as CFString, &rangeRef) == .success,
-               let rangeValue = rangeRef {
-                var boundsRef: CFTypeRef?
-                if AXUIElementCopyParameterizedAttributeValue(
-                    el,
-                    kAXBoundsForRangeParameterizedAttribute as CFString,
-                    rangeValue,
-                    &boundsRef
-                ) == .success, let boundsValue = boundsRef,
-                   let rect = convertAXRectValue(boundsValue) {
-                    return rect
-                }
+            if let rect = readBoundsFast(from: el, useMarkerRange: false) {
+                return (el, rect, false)
             }
-
-            // 2. WebKit / Safari / Chromium / Electron (AXSelectedTextMarkerRange + AXBoundsForTextMarkerRange)
-            var markerRangeRef: CFTypeRef?
-            if AXUIElementCopyAttributeValue(el, "AXSelectedTextMarkerRange" as CFString, &markerRangeRef) == .success,
-               let markerRange = markerRangeRef {
-                var boundsRef: CFTypeRef?
-                if AXUIElementCopyParameterizedAttributeValue(
-                    el,
-                    "AXBoundsForTextMarkerRange" as CFString,
-                    markerRange,
-                    &boundsRef
-                ) == .success, let boundsValue = boundsRef,
-                   let rect = convertAXRectValue(boundsValue) {
-                    return rect
-                }
+            if let rect = readBoundsFast(from: el, useMarkerRange: true) {
+                return (el, rect, true)
             }
 
             var parentRef: CFTypeRef?
@@ -434,8 +413,41 @@ final class SelectionMonitor: ObservableObject {
                 break
             }
         }
-
         return nil
+    }
+
+    private func readBoundsFast(from el: AXUIElement, useMarkerRange: Bool) -> NSRect? {
+        if !useMarkerRange {
+            var rangeRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(el, kAXSelectedTextRangeAttribute as CFString, &rangeRef) == .success,
+               let rangeValue = rangeRef {
+                var boundsRef: CFTypeRef?
+                if AXUIElementCopyParameterizedAttributeValue(
+                    el,
+                    kAXBoundsForRangeParameterizedAttribute as CFString,
+                    rangeValue,
+                    &boundsRef
+                ) == .success, let boundsValue = boundsRef {
+                    return convertAXRectValue(boundsValue)
+                }
+            }
+            return nil
+        } else {
+            var markerRangeRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(el, "AXSelectedTextMarkerRange" as CFString, &markerRangeRef) == .success,
+               let markerRange = markerRangeRef {
+                var boundsRef: CFTypeRef?
+                if AXUIElementCopyParameterizedAttributeValue(
+                    el,
+                    "AXBoundsForTextMarkerRange" as CFString,
+                    markerRange,
+                    &boundsRef
+                ) == .success, let boundsValue = boundsRef {
+                    return convertAXRectValue(boundsValue)
+                }
+            }
+            return nil
+        }
     }
 
     private func convertAXRectValue(_ value: CFTypeRef) -> NSRect? {
