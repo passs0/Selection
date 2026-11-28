@@ -12,15 +12,17 @@ enum PopoverDisplayMode: Equatable {
 final class PopoverState: ObservableObject {
     @Published var selectedText: String = ""
     @Published var frontmostBundleID: String?
+    @Published var isInsertionMode: Bool = false
     @Published var mode: PopoverDisplayMode = .compactPill
 
     var onRequestResize: (() -> Void)?
     var onDismiss: (() -> Void)?
     var onShowNativeMenu: (() -> Void)?
 
-    func reset(text: String, bundleID: String?) {
+    func reset(text: String, bundleID: String?, isInsertionMode: Bool = false) {
         selectedText = text
         frontmostBundleID = bundleID
+        self.isInsertionMode = isInsertionMode
         mode = .compactPill
     }
 }
@@ -82,29 +84,50 @@ struct ActionMenuView: View {
 
     private var compactPillView: some View {
         HStack(spacing: 2) {
-            pillButton("Copy") {
-                TextActionRunner.copy(state.selectedText)
-                state.onDismiss?()
-            }
+            if state.isInsertionMode {
+                pillButton("Paste") {
+                    state.onDismiss?()
+                    TextActionRunner.pasteInFrontmostApp()
+                }
 
-            pillDivider
+                pillDivider
 
-            pillButton("Look Up") {
-                openLookUp()
-            }
+                pillButton("Delete", tint: .red) {
+                    state.onDismiss?()
+                    TextActionRunner.deleteInFrontmostApp()
+                }
 
-            pillDivider
+                pillDivider
 
-            pillButton("Translate") {
-                openTranslate()
-            }
+                pillButton("Select") {
+                    state.onDismiss?()
+                    TextActionRunner.selectAllInFrontmostApp()
+                }
+            } else {
+                pillButton("Copy") {
+                    TextActionRunner.copy(state.selectedText)
+                    state.onDismiss?()
+                }
 
-            pillDivider
+                pillDivider
 
-            pillButton("Find") {
-                let text = state.selectedText
-                state.onDismiss?()
-                TextActionRunner.findInFrontmostApp(text)
+                pillButton("Look Up") {
+                    openLookUp()
+                }
+
+                pillDivider
+
+                pillButton("Translate") {
+                    openTranslate()
+                }
+
+                pillDivider
+
+                pillButton("Find") {
+                    let text = state.selectedText
+                    state.onDismiss?()
+                    TextActionRunner.findInFrontmostApp(text)
+                }
             }
 
             pillDivider
@@ -149,7 +172,7 @@ struct ActionMenuView: View {
             .opacity(0.45)
     }
 
-    private func pillButton(_ title: String, action: @escaping () -> Void) -> some View {
+    private func pillButton(_ title: String, tint: Color? = nil, action: @escaping () -> Void) -> some View {
         Button {
             action()
         } label: {
@@ -158,7 +181,7 @@ struct ActionMenuView: View {
                 .padding(.vertical, 5)
                 .contentShape(Capsule())
         }
-        .buttonStyle(HoverHighlightButtonStyle(shape: AnyShape(Capsule())))
+        .buttonStyle(HoverHighlightButtonStyle(shape: AnyShape(Capsule()), restingForeground: tint))
     }
 
     // MARK: - Inline Look Up Card
@@ -494,12 +517,14 @@ private struct VibrancyNSView: NSViewRepresentable {
 struct HoverHighlightButtonStyle: ButtonStyle {
     var shape: AnyShape
     var restingFill: AnyShapeStyle? = nil
+    var restingForeground: Color? = nil
     @State private var isHovered = false
 
     func makeBody(configuration: Configuration) -> some View {
         let active = isHovered || configuration.isPressed
+        let defaultForeground: AnyShapeStyle = restingForeground.map { AnyShapeStyle($0) } ?? AnyShapeStyle(.primary)
         configuration.label
-            .foregroundStyle(active ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
+            .foregroundStyle(active ? AnyShapeStyle(.white) : defaultForeground)
             .background {
                 if configuration.isPressed {
                     shape.fill(Color.accentColor.opacity(0.85))

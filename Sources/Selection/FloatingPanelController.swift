@@ -34,7 +34,7 @@ final class FloatingPanelController: NSObject {
     }
 
     func show(for event: TextSelectionEvent) {
-        state.reset(text: event.text, bundleID: event.frontmostBundleID)
+        state.reset(text: event.text, bundleID: event.frontmostBundleID, isInsertionMode: event.isInsertionMode)
         lastAnchor = event.anchorPoint
         lastSelectionRect = event.selectionRect
         if let rect = event.selectionRect {

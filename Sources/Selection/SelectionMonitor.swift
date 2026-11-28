@@ -6,6 +6,21 @@ struct TextSelectionEvent: Equatable {
     let anchorPoint: NSPoint // AppKit screen coordinates (bottom-left origin)
     let selectionRect: NSRect? // AppKit screen coordinates if available
     let frontmostBundleID: String?
+    let isInsertionMode: Bool
+
+    init(
+        text: String,
+        anchorPoint: NSPoint,
+        selectionRect: NSRect?,
+        frontmostBundleID: String?,
+        isInsertionMode: Bool = false
+    ) {
+        self.text = text
+        self.anchorPoint = anchorPoint
+        self.selectionRect = selectionRect
+        self.frontmostBundleID = frontmostBundleID
+        self.isInsertionMode = isInsertionMode
+    }
 }
 
 @MainActor
@@ -90,20 +105,21 @@ final class SelectionMonitor: ObservableObject {
                     dragDistance = 0
                 }
 
-                // Trigger on drag-select or double/triple-click word/line selection
-                guard dragDistance > 6 || clickCount >= 2 else { return }
-
-                let anchorFallback: NSPoint
-                if dragDistance > 6, let down = self.mouseDownLocation {
-                    anchorFallback = NSPoint(
-                        x: (down.x + upLocation.x) / 2,
-                        y: min(down.y, upLocation.y) - 4
-                    )
-                } else {
-                    anchorFallback = NSPoint(x: upLocation.x, y: upLocation.y - 8)
+                // Trigger on drag-select, double/triple-click, or single-click in an empty text box
+                if dragDistance > 6 || clickCount >= 2 {
+                    let anchorFallback: NSPoint
+                    if dragDistance > 6, let down = self.mouseDownLocation {
+                        anchorFallback = NSPoint(
+                            x: (down.x + upLocation.x) / 2,
+                            y: min(down.y, upLocation.y) - 4
+                        )
+                    } else {
+                        anchorFallback = NSPoint(x: upLocation.x, y: upLocation.y - 8)
+                    }
+                    self.scheduleSelectionRead(mouseLocation: anchorFallback)
+                } else if clickCount == 1 {
+                    self.scheduleEmptyTextBoxCheck(mouseLocation: NSPoint(x: upLocation.x, y: upLocation.y - 8))
                 }
-
-                self.scheduleSelectionRead(mouseLocation: anchorFallback)
             }
         }
 
@@ -283,6 +299,20 @@ final class SelectionMonitor: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.09, execute: item)
     }
 
+    private func scheduleEmptyTextBoxCheck(mouseLocation: NSPoint) {
+        pendingWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.refreshAccessibilityStatus()
+            guard self.isAccessibilityGranted else { return }
+            if let insertionEvent = self.readEmptyEditableTextBox(fallbackPoint: mouseLocation) {
+                self.onSelectionDetected?(insertionEvent)
+            }
+        }
+        pendingWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.09, execute: item)
+    }
+
     private func readSelectionWithFallback(mouseLocation: NSPoint, allowClipboardFallback: Bool) {
         guard !isReadingSelection else { return }
         guard let frontApp = NSWorkspace.shared.frontmostApplication,
@@ -303,6 +333,13 @@ final class SelectionMonitor: ObservableObject {
                 lastTrackedClipRect = windowFrame
             }
             onSelectionDetected?(axEvent)
+            return
+        }
+
+        // 1b. If triggered manually (e.g. shortcut) inside an empty/editable text box, show insertion pill
+        if allowClipboardFallback, isAccessibilityGranted,
+           let insertionEvent = readEmptyEditableTextBox(fallbackPoint: mouseLocation, requireEmptyValue: false) {
+            onSelectionDetected?(insertionEvent)
             return
         }
 
@@ -404,6 +441,71 @@ final class SelectionMonitor: ObservableObject {
         }
 
         return nil
+    }
+
+    private func readEmptyEditableTextBox(fallbackPoint: NSPoint, requireEmptyValue: Bool = true) -> TextSelectionEvent? {
+        guard let frontApp = NSWorkspace.shared.frontmostApplication,
+              frontApp.bundleIdentifier != Bundle.main.bundleIdentifier else {
+            return nil
+        }
+
+        let appElement = AXUIElementCreateApplication(frontApp.processIdentifier)
+        var focusedRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(appElement, kAXFocusedUIElementAttribute as CFString, &focusedRef) == .success,
+              let focused = focusedRef else {
+            return nil
+        }
+        let el = focused as! AXUIElement
+
+        var roleRef: CFTypeRef?
+        let role = (AXUIElementCopyAttributeValue(el, kAXRoleAttribute as CFString, &roleRef) == .success)
+            ? (roleRef as? String)
+            : nil
+        var settable = DarwinBoolean(false)
+        let valueSettable = AXUIElementIsAttributeSettable(el, kAXValueAttribute as CFString, &settable) == .success && settable.boolValue
+        let isTextRole = role.map { ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"].contains($0) } ?? false
+        guard isTextRole || valueSettable else { return nil }
+
+        // Ensure there is no active text selection
+        var selectedRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(el, kAXSelectedTextAttribute as CFString, &selectedRef) == .success,
+           let sel = selectedRef as? String,
+           !sel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return nil
+        }
+
+        if requireEmptyValue {
+            var valRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(el, kAXValueAttribute as CFString, &valRef) == .success,
+               let str = valRef as? String,
+               !str.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return nil
+            }
+        }
+
+        let resolved = resolveSelectionBounds(from: el)
+        let validRect: NSRect?
+        if let r = resolved?.rect,
+           hypot(r.midX - fallbackPoint.x, r.midY - fallbackPoint.y) < 420 {
+            validRect = r
+        } else {
+            validRect = nil
+        }
+        let anchor = validRect.map { NSPoint(x: $0.midX, y: $0.minY) } ?? fallbackPoint
+        lastTrackedPID = frontApp.processIdentifier
+        lastTrackedWindowFrame = readFrontmostWindowFrame(for: frontApp)
+        lastTrackedElement = resolved?.element
+        lastTrackedUsesMarkerRange = resolved?.usesMarkerRange ?? false
+        lastTrackedAnchor = anchor
+        lastTrackedClipRect = resolved.flatMap { Self.computeAncestorClipRect(from: $0.element) } ?? lastTrackedWindowFrame
+
+        return TextSelectionEvent(
+            text: "",
+            anchorPoint: anchor,
+            selectionRect: validRect,
+            frontmostBundleID: frontApp.bundleIdentifier,
+            isInsertionMode: true
+        )
     }
 
     private func findLiveBoundsElement(for frontApp: NSRunningApplication, near fallbackPoint: NSPoint) -> (element: AXUIElement, rect: NSRect, usesMarkerRange: Bool)? {
