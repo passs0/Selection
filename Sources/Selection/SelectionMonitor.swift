@@ -107,7 +107,10 @@ final class SelectionMonitor: ObservableObject {
             }
         }
 
-        scrollMonitor = NSEvent.addGlobalMonitorForEvents(matching: .scrollWheel) { [weak self] _ in
+        scrollMonitor = NSEvent.addGlobalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+            let deltaX = event.scrollingDeltaX
+            let deltaY = event.scrollingDeltaY
+            let isPrecise = event.hasPreciseScrollingDeltas
             let mouseLoc = NSEvent.mouseLocation
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -127,19 +130,33 @@ final class SelectionMonitor: ObservableObject {
                     return
                 }
 
-                let now = ProcessInfo.processInfo.systemUptime
-                if now - self.lastScrollAXQueryTime >= 0.016 {
-                    self.lastScrollAXQueryTime = now
-                    self.syncTrackedBoundsAsync(from: element, checkOcclusion: false)
+                // 1:1 hardware delta tracking during active scroll (no mid-scroll AX IPC -> zero lag, zero shake)
+                if isPrecise, let prev = self.lastTrackedAnchor, (deltaX != 0 || deltaY != 0) {
+                    let next = NSPoint(x: prev.x + deltaX, y: prev.y - deltaY)
+                    self.lastTrackedAnchor = next
+                    if let clip = self.lastTrackedClipRect,
+                       next.y < clip.minY || next.y > clip.maxY {
+                        self.onScrollVisibilityChanged?(false)
+                    } else {
+                        self.onScrollVisibilityChanged?(true)
+                        self.onSelectionMoved?(next, nil)
+                    }
+                } else if !isPrecise {
+                    let now = ProcessInfo.processInfo.systemUptime
+                    if now - self.lastScrollAXQueryTime >= 0.03 {
+                        self.lastScrollAXQueryTime = now
+                        self.syncTrackedBoundsAsync(from: element, checkOcclusion: false)
+                    }
                 }
 
+                // Snap to exact AX bounds + check occlusion once scrolling settles
                 self.scrollSettleWorkItem?.cancel()
                 let settle = DispatchWorkItem { [weak self] in
                     guard let self, let el = self.lastTrackedElement else { return }
                     self.syncTrackedBoundsAsync(from: el, checkOcclusion: true)
                 }
                 self.scrollSettleWorkItem = settle
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: settle)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: settle)
             }
         }
 

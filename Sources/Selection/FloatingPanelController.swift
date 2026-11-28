@@ -196,7 +196,9 @@ final class FloatingPanelController: NSObject {
             rightDown.post(tap: .cghidEventTap)
             rightUp.post(tap: .cghidEventTap)
             if let originalPoint {
-                CGWarpMouseCursorPosition(originalPoint)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.025) {
+                    CGWarpMouseCursorPosition(originalPoint)
+                }
             }
         }
     }
