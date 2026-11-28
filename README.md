@@ -22,14 +22,14 @@
 
 ## What it does
 
-- **Quick action pill:** Uses native Liquid Glass (`NSGlassEffectView.Style.clear`) on macOS 26+ with automatic `NSVisualEffectView` popover vibrancy fallback on macOS 15, showing `Copy`, `Look Up`, `Translate`, `Find`, `Siri`, and `>` while following your selection as you scroll.
+- **Quick action pill:** Context-aware pill using native Liquid Glass (`NSGlassEffectView.Style.clear`) on macOS 26+ with `NSVisualEffectView` fallback on macOS 15 — `Copy | Look Up | Translate | Find` on read-only text, `Cut | Copy | Paste | Delete` on editable text, and `Paste | Delete | Select` in empty text boxes — plus `Siri` and `>` while following your selection as you scroll.
 - **Native app context menu:** Clicking `>` (or right-clicking the pill) dismisses the pill and opens the active app's real macOS right-click context menu directly on your selection.
 - **On-device translation:** Uses Apple's `Translation` framework with configurable target language in Settings.
 - **Shortcuts:** Trigger manually anytime with `⌥ Space` or `⌘⇧E`.
 
 ## Install
 
-Download **`Selection-1.4.0.dmg`** from [Releases](https://github.com/passs0/Selection/releases/latest) and drag `Selection.app` to `/Applications`.
+Download **`Selection-1.4.1.dmg`** from [Releases](https://github.com/passs0/Selection/releases/latest) and drag `Selection.app` to `/Applications`.
 
 Grant **Accessibility** permission in **System Settings → Privacy & Security → Accessibility** so Selection can read selected text across apps.
 

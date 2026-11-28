@@ -7,19 +7,22 @@ struct TextSelectionEvent: Equatable {
     let selectionRect: NSRect? // AppKit screen coordinates if available
     let frontmostBundleID: String?
     let isInsertionMode: Bool
+    let isEditable: Bool
 
     init(
         text: String,
         anchorPoint: NSPoint,
         selectionRect: NSRect?,
         frontmostBundleID: String?,
-        isInsertionMode: Bool = false
+        isInsertionMode: Bool = false,
+        isEditable: Bool = false
     ) {
         self.text = text
         self.anchorPoint = anchorPoint
         self.selectionRect = selectionRect
         self.frontmostBundleID = frontmostBundleID
         self.isInsertionMode = isInsertionMode
+        self.isEditable = isEditable
     }
 }
 
@@ -550,8 +553,25 @@ final class SelectionMonitor: ObservableObject {
             text: selectedText,
             anchorPoint: anchor,
             selectionRect: validResolved?.rect,
-            frontmostBundleID: bundleID
+            frontmostBundleID: bundleID,
+            isInsertionMode: false,
+            isEditable: isEditableElement(element)
         )
+    }
+
+    private func isEditableElement(_ element: AXUIElement) -> Bool {
+        var settable = DarwinBoolean(false)
+        if AXUIElementIsAttributeSettable(element, kAXValueAttribute as CFString, &settable) == .success,
+           settable.boolValue {
+            return true
+        }
+        var roleRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &roleRef) == .success,
+           let role = roleRef as? String,
+           ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"].contains(role) {
+            return true
+        }
+        return false
     }
 
     private func resolveSelectionBounds(from element: AXUIElement) -> (element: AXUIElement, rect: NSRect, usesMarkerRange: Bool)? {

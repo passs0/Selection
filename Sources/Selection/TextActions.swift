@@ -64,6 +64,12 @@ enum TextActionRunner {
         NSWorkspace.shared.openApplication(at: siriURL, configuration: NSWorkspace.OpenConfiguration())
     }
 
+    static func cutInFrontmostApp() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            sendKeyCombo(keyCode: 7, flags: .maskCommand) // 'x'
+        }
+    }
+
     static func pasteInFrontmostApp() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
             sendKeyCombo(keyCode: 9, flags: .maskCommand) // 'v'

@@ -13,16 +13,18 @@ final class PopoverState: ObservableObject {
     @Published var selectedText: String = ""
     @Published var frontmostBundleID: String?
     @Published var isInsertionMode: Bool = false
+    @Published var isEditable: Bool = false
     @Published var mode: PopoverDisplayMode = .compactPill
 
     var onRequestResize: (() -> Void)?
     var onDismiss: (() -> Void)?
     var onShowNativeMenu: (() -> Void)?
 
-    func reset(text: String, bundleID: String?, isInsertionMode: Bool = false) {
+    func reset(text: String, bundleID: String?, isInsertionMode: Bool = false, isEditable: Bool = false) {
         selectedText = text
         frontmostBundleID = bundleID
         self.isInsertionMode = isInsertionMode
+        self.isEditable = isEditable
         mode = .compactPill
     }
 }
@@ -102,6 +104,32 @@ struct ActionMenuView: View {
                 pillButton("Select") {
                     state.onDismiss?()
                     TextActionRunner.selectAllInFrontmostApp()
+                }
+            } else if state.isEditable {
+                pillButton("Cut") {
+                    state.onDismiss?()
+                    TextActionRunner.cutInFrontmostApp()
+                }
+
+                pillDivider
+
+                pillButton("Copy") {
+                    TextActionRunner.copy(state.selectedText)
+                    state.onDismiss?()
+                }
+
+                pillDivider
+
+                pillButton("Paste") {
+                    state.onDismiss?()
+                    TextActionRunner.pasteInFrontmostApp()
+                }
+
+                pillDivider
+
+                pillButton("Delete", tint: .red) {
+                    state.onDismiss?()
+                    TextActionRunner.deleteInFrontmostApp()
                 }
             } else {
                 pillButton("Copy") {
