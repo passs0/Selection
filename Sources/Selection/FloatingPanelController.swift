@@ -12,6 +12,7 @@ final class FloatingPanelController: NSObject {
     private var hostingView: NSHostingView<ActionMenuView>?
     private let state = PopoverState()
     private var lastAnchor: NSPoint = .zero
+    private var lastSelectionRect: NSRect?
     private var lastSelectionCenter: NSPoint = .zero
 
     var isVisible: Bool { panel?.isVisible == true }
@@ -34,6 +35,7 @@ final class FloatingPanelController: NSObject {
     func show(for event: TextSelectionEvent) {
         state.reset(text: event.text, bundleID: event.frontmostBundleID)
         lastAnchor = event.anchorPoint
+        lastSelectionRect = event.selectionRect
         if let rect = event.selectionRect {
             lastSelectionCenter = NSPoint(x: rect.midX, y: rect.midY)
         } else {
@@ -57,10 +59,17 @@ final class FloatingPanelController: NSObject {
     func updatePosition(anchor: NSPoint, selectionRect: NSRect?) {
         guard let panel, panel.isVisible else { return }
         lastAnchor = anchor
+        lastSelectionRect = selectionRect
         if let rect = selectionRect {
             lastSelectionCenter = NSPoint(x: rect.midX, y: rect.midY)
         } else {
             lastSelectionCenter = NSPoint(x: anchor.x, y: anchor.y + 10)
+        }
+        let screen = NSScreen.screens.first(where: { $0.frame.contains(anchor) }) ?? NSScreen.main
+        if let visibleFrame = screen?.visibleFrame,
+           anchor.y < visibleFrame.minY - 8 || anchor.y > visibleFrame.maxY + 8 {
+            dismiss(immediate: true)
+            return
         }
         resizePanelKeepingAnchor()
     }
@@ -120,8 +129,9 @@ final class FloatingPanelController: NSObject {
         var originX = lastAnchor.x - size.width / 2
         // Account for 32pt transparent shadow padding around the glass surface
         var originY = lastAnchor.y - size.height + 24
-        if originY < visibleFrame.minY - 16 {
-            originY = lastAnchor.y - 12
+        if originY < visibleFrame.minY - 24 {
+            let selectionTop = lastSelectionRect?.maxY ?? (lastAnchor.y + 18)
+            originY = selectionTop - 24
         }
 
         originX = max(visibleFrame.minX - 24, min(originX, visibleFrame.maxX - size.width + 24))

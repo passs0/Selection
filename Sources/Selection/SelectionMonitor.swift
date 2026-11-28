@@ -30,7 +30,9 @@ final class SelectionMonitor: ObservableObject {
     private var isReadingSelection = false
     private var lastTrackedElement: AXUIElement?
     private var lastTrackedAnchor: NSPoint?
-    private var lastScrollUpdateTime: TimeInterval = 0
+    private var lastTrackedPID: pid_t?
+    private var lastTrackedWindowFrame: NSRect?
+    private var lastScrollAXQueryTime: TimeInterval = 0
 
     func start() {
         refreshAccessibilityStatus()
@@ -56,6 +58,7 @@ final class SelectionMonitor: ObservableObject {
                 self.mouseDownLocation = loc
                 self.mouseDownDragChangeCount = dragCount
                 if !self.isClickInsideOurWindows(loc) {
+                    self.clearTracking()
                     self.onDismissRequested?()
                 }
             }
@@ -102,20 +105,43 @@ final class SelectionMonitor: ObservableObject {
             let deltaY = event.scrollingDeltaY
             let deltaX = event.scrollingDeltaX
             let isPrecise = event.hasPreciseScrollingDeltas
+            let mouseLoc = NSEvent.mouseLocation
             Task { @MainActor [weak self] in
                 guard let self, self.isPanelVisible?() == true else { return }
-                let now = ProcessInfo.processInfo.systemUptime
-                guard now - self.lastScrollUpdateTime >= 0.016 else { return }
-                self.lastScrollUpdateTime = now
 
-                if let element = self.lastTrackedElement,
-                   let rect = self.readSelectionBounds(from: element) {
-                    let anchor = NSPoint(x: rect.midX, y: rect.minY)
-                    self.lastTrackedAnchor = anchor
-                    self.onSelectionMoved?(anchor, rect)
+                // Only track scroll if the user is scrolling inside the tracked app/window
+                if let trackedPID = self.lastTrackedPID,
+                   NSWorkspace.shared.frontmostApplication?.processIdentifier != trackedPID {
+                    return
+                }
+                if let winFrame = self.lastTrackedWindowFrame, !winFrame.contains(mouseLoc) {
+                    return
+                }
+
+                if let element = self.lastTrackedElement {
+                    let now = ProcessInfo.processInfo.systemUptime
+                    guard now - self.lastScrollAXQueryTime >= 0.016 else { return }
+                    self.lastScrollAXQueryTime = now
+
+                    if let rect = self.readSelectionBounds(from: element) {
+                        if let winFrame = self.lastTrackedWindowFrame, !winFrame.intersects(rect) {
+                            self.clearTracking()
+                            self.onDismissRequested?()
+                            return
+                        }
+                        let anchor = NSPoint(x: rect.midX, y: rect.minY)
+                        self.lastTrackedAnchor = anchor
+                        self.onSelectionMoved?(anchor, rect)
+                    }
                 } else if let prev = self.lastTrackedAnchor {
+                    // AppKit Y increases upward; positive scrollingDeltaY moves content downward on screen -> decrease Y
                     let scale: CGFloat = isPrecise ? 1.0 : 12.0
-                    let next = NSPoint(x: prev.x - deltaX * scale, y: prev.y + deltaY * scale)
+                    let next = NSPoint(x: prev.x + deltaX * scale, y: prev.y - deltaY * scale)
+                    if let winFrame = self.lastTrackedWindowFrame, !winFrame.contains(next) {
+                        self.clearTracking()
+                        self.onDismissRequested?()
+                        return
+                    }
                     self.lastTrackedAnchor = next
                     self.onSelectionMoved?(next, nil)
                 }
@@ -132,8 +158,16 @@ final class SelectionMonitor: ObservableObject {
                 return
             }
             guard self.isPanelVisible?() == true else { return }
+            self.clearTracking()
             self.onDismissRequested?()
         }
+    }
+
+    private func clearTracking() {
+        lastTrackedElement = nil
+        lastTrackedAnchor = nil
+        lastTrackedPID = nil
+        lastTrackedWindowFrame = nil
     }
 
     func stop() {
@@ -189,8 +223,13 @@ final class SelectionMonitor: ObservableObject {
             return
         }
 
+        clearTracking()
+        let windowFrame = readFrontmostWindowFrame(for: frontApp)
+
         // 1. Try Accessibility API first (instant, no pasteboard touch)
         if isAccessibilityGranted, let axEvent = readFrontmostAXSelection(frontApp: frontApp, fallbackPoint: mouseLocation) {
+            lastTrackedPID = frontApp.processIdentifier
+            lastTrackedWindowFrame = windowFrame
             onSelectionDetected?(axEvent)
             return
         }
@@ -202,10 +241,18 @@ final class SelectionMonitor: ObservableObject {
                 guard let self else { return }
                 self.isReadingSelection = false
                 if let copiedEvent {
+                    self.lastTrackedElement = nil
+                    self.lastTrackedAnchor = copiedEvent.anchorPoint
+                    self.lastTrackedPID = frontApp.processIdentifier
+                    self.lastTrackedWindowFrame = windowFrame
                     self.onSelectionDetected?(copiedEvent)
                 } else if allowClipboardFallback,
                           let existing = NSPasteboard.general.string(forType: .string),
                           !existing.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    self.lastTrackedElement = nil
+                    self.lastTrackedAnchor = mouseLocation
+                    self.lastTrackedPID = frontApp.processIdentifier
+                    self.lastTrackedWindowFrame = windowFrame
                     self.onSelectionDetected?(TextSelectionEvent(
                         text: existing,
                         anchorPoint: mouseLocation,
@@ -217,6 +264,10 @@ final class SelectionMonitor: ObservableObject {
         } else if allowClipboardFallback,
                   let existing = NSPasteboard.general.string(forType: .string),
                   !existing.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            lastTrackedElement = nil
+            lastTrackedAnchor = mouseLocation
+            lastTrackedPID = frontApp.processIdentifier
+            lastTrackedWindowFrame = windowFrame
             onSelectionDetected?(TextSelectionEvent(
                 text: existing,
                 anchorPoint: mouseLocation,
@@ -278,15 +329,23 @@ final class SelectionMonitor: ObservableObject {
         let trimmed = selectedText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
 
-        let rect = readSelectionBounds(from: element)
-        let anchor = rect.map { NSPoint(x: $0.midX, y: $0.minY) } ?? fallbackPoint
-        lastTrackedElement = element
+        let rawRect = readSelectionBounds(from: element)
+        // Reject bogus AX bounds (e.g. (0,0) or far away from where the user selected)
+        let validRect: NSRect?
+        if let r = rawRect,
+           hypot(r.midX - fallbackPoint.x, r.midY - fallbackPoint.y) < 420 {
+            validRect = r
+        } else {
+            validRect = nil
+        }
+        let anchor = validRect.map { NSPoint(x: $0.midX, y: $0.minY) } ?? fallbackPoint
+        lastTrackedElement = (validRect != nil) ? element : nil
         lastTrackedAnchor = anchor
 
         return TextSelectionEvent(
             text: selectedText,
             anchorPoint: anchor,
-            selectionRect: rect,
+            selectionRect: validRect,
             frontmostBundleID: bundleID
         )
     }
@@ -310,13 +369,43 @@ final class SelectionMonitor: ObservableObject {
 
         var axRect = CGRect.zero
         guard AXValueGetValue(boundsValue as! AXValue, .cgRect, &axRect),
-              axRect.width > 0 || axRect.height > 0 else {
+              axRect.origin.x.isFinite, axRect.origin.y.isFinite,
+              axRect.width.isFinite, axRect.height.isFinite,
+              axRect.width > 0 || axRect.height > 0,
+              !(axRect.origin.x == 0 && axRect.origin.y == 0) else {
             return nil
         }
 
         guard let primaryHeight = NSScreen.screens.first?.frame.height else { return nil }
         let appKitY = primaryHeight - axRect.origin.y - axRect.size.height
         return NSRect(x: axRect.origin.x, y: appKitY, width: axRect.size.width, height: axRect.size.height)
+    }
+
+    private func readFrontmostWindowFrame(for frontApp: NSRunningApplication) -> NSRect? {
+        let appElement = AXUIElementCreateApplication(frontApp.processIdentifier)
+        var winRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(appElement, kAXFocusedWindowAttribute as CFString, &winRef) == .success,
+              let winElement = winRef else {
+            return nil
+        }
+        let window = winElement as! AXUIElement
+        var posRef: CFTypeRef?
+        var sizeRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(window, kAXPositionAttribute as CFString, &posRef) == .success,
+              AXUIElementCopyAttributeValue(window, kAXSizeAttribute as CFString, &sizeRef) == .success,
+              let posVal = posRef, let sizeVal = sizeRef else {
+            return nil
+        }
+        var axPos = CGPoint.zero
+        var axSize = CGSize.zero
+        guard AXValueGetValue(posVal as! AXValue, .cgPoint, &axPos),
+              AXValueGetValue(sizeVal as! AXValue, .cgSize, &axSize),
+              axSize.width > 0, axSize.height > 0,
+              let primaryHeight = NSScreen.screens.first?.frame.height else {
+            return nil
+        }
+        let appKitY = primaryHeight - axPos.y - axSize.height
+        return NSRect(x: axPos.x, y: appKitY, width: axSize.width, height: axSize.height)
     }
 
     private func isCopyEnabled(for frontApp: NSRunningApplication) -> Bool {
