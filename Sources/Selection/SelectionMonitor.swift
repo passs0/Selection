@@ -107,57 +107,50 @@ final class SelectionMonitor: ObservableObject {
             }
         }
 
-        scrollMonitor = NSEvent.addGlobalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
-            let deltaX = event.scrollingDeltaX
-            let deltaY = event.scrollingDeltaY
-            let isPrecise = event.hasPreciseScrollingDeltas
+        scrollMonitor = NSEvent.addGlobalMonitorForEvents(matching: .scrollWheel) { [weak self] _ in
+            guard let self else { return }
+            guard self.isPanelVisible?() == true || self.lastTrackedElement != nil else { return }
+
+            if let trackedPID = self.lastTrackedPID,
+               NSWorkspace.shared.frontmostApplication?.processIdentifier != trackedPID {
+                return
+            }
             let mouseLoc = NSEvent.mouseLocation
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                guard self.isPanelVisible?() == true || self.lastTrackedElement != nil else { return }
+            if let winFrame = self.lastTrackedWindowFrame, !winFrame.contains(mouseLoc) {
+                return
+            }
 
-                if let trackedPID = self.lastTrackedPID,
-                   NSWorkspace.shared.frontmostApplication?.processIdentifier != trackedPID {
-                    return
-                }
-                if let winFrame = self.lastTrackedWindowFrame, !winFrame.contains(mouseLoc) {
-                    return
-                }
+            guard let element = self.lastTrackedElement else {
+                self.clearTracking()
+                self.onDismissRequested?()
+                return
+            }
 
-                guard let element = self.lastTrackedElement else {
-                    self.clearTracking()
-                    self.onDismissRequested?()
-                    return
-                }
-
-                // 1:1 hardware delta tracking during active scroll (no mid-scroll AX IPC -> zero lag, zero shake)
-                if isPrecise, let prev = self.lastTrackedAnchor, (deltaX != 0 || deltaY != 0) {
-                    let next = NSPoint(x: prev.x + deltaX, y: prev.y - deltaY)
-                    self.lastTrackedAnchor = next
-                    if let clip = self.lastTrackedClipRect,
-                       next.y < clip.minY || next.y > clip.maxY {
+            let now = ProcessInfo.processInfo.systemUptime
+            if now - self.lastScrollAXQueryTime >= 0.008 {
+                self.lastScrollAXQueryTime = now
+                if let rect = self.readBoundsFast(from: element, useMarkerRange: self.lastTrackedUsesMarkerRange) {
+                    let clip = self.lastTrackedClipRect ?? self.lastTrackedWindowFrame
+                    if let clip, !clip.intersects(rect) {
                         self.onScrollVisibilityChanged?(false)
                     } else {
+                        let anchor = NSPoint(x: rect.midX, y: rect.minY)
+                        self.lastTrackedAnchor = anchor
                         self.onScrollVisibilityChanged?(true)
-                        self.onSelectionMoved?(next, nil)
+                        self.onSelectionMoved?(anchor, rect)
                     }
-                } else if !isPrecise {
-                    let now = ProcessInfo.processInfo.systemUptime
-                    if now - self.lastScrollAXQueryTime >= 0.03 {
-                        self.lastScrollAXQueryTime = now
-                        self.syncTrackedBoundsAsync(from: element, checkOcclusion: false)
-                    }
+                } else {
+                    self.onScrollVisibilityChanged?(false)
                 }
-
-                // Snap to exact AX bounds + check occlusion once scrolling settles
-                self.scrollSettleWorkItem?.cancel()
-                let settle = DispatchWorkItem { [weak self] in
-                    guard let self, let el = self.lastTrackedElement else { return }
-                    self.syncTrackedBoundsAsync(from: el, checkOcclusion: true)
-                }
-                self.scrollSettleWorkItem = settle
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: settle)
             }
+
+            self.scrollSettleWorkItem?.cancel()
+            let settle = DispatchWorkItem { [weak self] in
+                guard let self, let el = self.lastTrackedElement else { return }
+                self.syncTrackedBoundsAsync(from: el, checkOcclusion: true)
+            }
+            self.scrollSettleWorkItem = settle
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: settle)
         }
 
         keyDownMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
@@ -258,6 +251,24 @@ final class SelectionMonitor: ObservableObject {
     func triggerManualSelectionAtCursor() {
         let mouseLocation = NSEvent.mouseLocation
         readSelectionWithFallback(mouseLocation: mouseLocation, allowClipboardFallback: true)
+    }
+
+    func performAXShowMenu() -> Bool {
+        if let el = lastTrackedElement,
+           AXUIElementPerformAction(el, kAXShowMenuAction as CFString) == .success {
+            return true
+        }
+        if let frontApp = NSWorkspace.shared.frontmostApplication {
+            let appEl = AXUIElementCreateApplication(frontApp.processIdentifier)
+            var focusedRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(appEl, kAXFocusedUIElementAttribute as CFString, &focusedRef) == .success,
+               let focused = focusedRef {
+                if AXUIElementPerformAction(focused as! AXUIElement, kAXShowMenuAction as CFString) == .success {
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     private func scheduleSelectionRead(mouseLocation: NSPoint) {

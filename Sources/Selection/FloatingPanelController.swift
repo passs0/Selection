@@ -11,6 +11,7 @@ final class FloatingPanelController: NSObject {
     private var panel: NonActivatingPanel?
     private var hostingView: NSHostingView<ActionMenuView>?
     private let state = PopoverState()
+    var onRequestShowAXMenu: (() -> Bool)?
     private var lastAnchor: NSPoint = .zero
     private var lastSelectionRect: NSRect?
     private var lastSelectionCenter: NSPoint = .zero
@@ -182,6 +183,10 @@ final class FloatingPanelController: NSObject {
 
     private func showNativeContextMenu() {
         panel?.orderOut(nil)
+
+        if onRequestShowAXMenu?() == true {
+            return
+        }
 
         guard let primaryHeight = NSScreen.screens.first?.frame.height else { return }
         let originalPoint = CGEvent(source: nil)?.location

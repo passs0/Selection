@@ -34,6 +34,9 @@ final class SelectionApp: NSObject, NSApplicationDelegate {
         monitor.onScrollVisibilityChanged = { [weak self] visible in
             self?.panelController.setScrollVisible(visible)
         }
+        panelController.onRequestShowAXMenu = { [weak self] in
+            self?.monitor.performAXShowMenu() ?? false
+        }
         monitor.onDismissRequested = { [weak self] in
             self?.panelController.dismiss()
         }
