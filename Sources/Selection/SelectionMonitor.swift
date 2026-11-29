@@ -121,7 +121,7 @@ final class SelectionMonitor: ObservableObject {
                     }
                     self.scheduleSelectionRead(mouseLocation: anchorFallback)
                 } else if clickCount == 1 {
-                    self.scheduleEmptyTextBoxCheck(mouseLocation: NSPoint(x: upLocation.x, y: upLocation.y - 8))
+                    self.scheduleEmptyTextBoxCheck(mouseLocation: upLocation)
                 }
             }
         }
@@ -464,10 +464,22 @@ final class SelectionMonitor: ObservableObject {
         let role = (AXUIElementCopyAttributeValue(el, kAXRoleAttribute as CFString, &roleRef) == .success)
             ? (roleRef as? String)
             : nil
-        var settable = DarwinBoolean(false)
-        let valueSettable = AXUIElementIsAttributeSettable(el, kAXValueAttribute as CFString, &settable) == .success && settable.boolValue
         let isTextRole = role.map { ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"].contains($0) } ?? false
-        guard isTextRole || valueSettable else { return nil }
+        guard isTextRole else { return nil }
+
+        var enabledRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(el, kAXEnabledAttribute as CFString, &enabledRef) == .success,
+           let enabled = enabledRef as? Bool, !enabled {
+            return nil
+        }
+
+        var valueSettableRef = DarwinBoolean(false)
+        let valueSettable = AXUIElementIsAttributeSettable(el, kAXValueAttribute as CFString, &valueSettableRef) == .success && valueSettableRef.boolValue
+        var selSettableRef = DarwinBoolean(false)
+        let selSettable = AXUIElementIsAttributeSettable(el, kAXSelectedTextAttribute as CFString, &selSettableRef) == .success && selSettableRef.boolValue
+        var editableRef: CFTypeRef?
+        let isAXEditable = (AXUIElementCopyAttributeValue(el, "AXEditable" as CFString, &editableRef) == .success) && ((editableRef as? Bool) == true)
+        guard valueSettable || selSettable || isAXEditable else { return nil }
 
         // Ensure there is no active text selection
         var selectedRef: CFTypeRef?
@@ -478,6 +490,34 @@ final class SelectionMonitor: ObservableObject {
         }
 
         if requireEmptyValue {
+            // Only trigger when the click actually landed inside this text field's bounds
+            guard let elFrame = Self.readElementFrameStatic(el),
+                  elFrame.insetBy(dx: -2, dy: -2).contains(fallbackPoint) else {
+                return nil
+            }
+
+            // Reject if the click hit an overlaid non-text control (e.g. Clear/Send button, sidebar row)
+            if let primaryHeight = Self.primaryScreenHeightStatic() {
+                let axX = Float(fallbackPoint.x)
+                let axY = Float(primaryHeight - fallbackPoint.y)
+                var hitRef: AXUIElement?
+                if AXUIElementCopyElementAtPosition(appElement, axX, axY, &hitRef) == .success,
+                   let hitEl = hitRef {
+                    var hitRoleRef: CFTypeRef?
+                    let hitRole = (AXUIElementCopyAttributeValue(hitEl, kAXRoleAttribute as CFString, &hitRoleRef) == .success)
+                        ? (hitRoleRef as? String)
+                        : nil
+                    let nonTextInteractiveRoles: Set<String> = [
+                        "AXButton", "AXPopUpButton", "AXMenuButton", "AXCheckBox",
+                        "AXRadioButton", "AXLink", "AXMenuItem", "AXDisclosureTriangle",
+                        "AXTab", "AXSlider", "AXToolbar", "AXRow", "AXCell", "AXOutline"
+                    ]
+                    if let hitRole, nonTextInteractiveRoles.contains(hitRole) {
+                        return nil
+                    }
+                }
+            }
+
             var valRef: CFTypeRef?
             if AXUIElementCopyAttributeValue(el, kAXValueAttribute as CFString, &valRef) == .success,
                let str = valRef as? String,
@@ -494,7 +534,7 @@ final class SelectionMonitor: ObservableObject {
         } else {
             validRect = nil
         }
-        let anchor = validRect.map { NSPoint(x: $0.midX, y: $0.minY) } ?? fallbackPoint
+        let anchor = validRect.map { NSPoint(x: $0.midX, y: $0.minY) } ?? NSPoint(x: fallbackPoint.x, y: fallbackPoint.y - 8)
         lastTrackedPID = frontApp.processIdentifier
         lastTrackedWindowFrame = readFrontmostWindowFrame(for: frontApp)
         lastTrackedElement = resolved?.element
