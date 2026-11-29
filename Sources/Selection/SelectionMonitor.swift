@@ -53,6 +53,7 @@ final class SelectionMonitor: ObservableObject {
     private var lastTrackedAnchor: NSPoint?
     private var lastTrackedPID: pid_t?
     private var lastTrackedWindowFrame: NSRect?
+    private var axTypingObserver: AXObserver?
     private var lastTrackedClipRect: NSRect?
     private var lastScrollAXQueryTime: TimeInterval = 0
     private let axScrollQueue = DispatchQueue(label: "com.selection.ax-scroll", qos: .userInteractive)
@@ -181,6 +182,8 @@ final class SelectionMonitor: ObservableObject {
                 self.triggerManualSelectionAtCursor()
                 return
             }
+            self.pendingWorkItem?.cancel()
+            self.pendingWorkItem = nil
             guard self.isPanelVisible?() == true else { return }
             self.clearTracking()
             self.onDismissRequested?()
@@ -188,6 +191,7 @@ final class SelectionMonitor: ObservableObject {
     }
 
     private func clearTracking() {
+        stopTypingObserver()
         scrollSettleWorkItem?.cancel()
         scrollSettleWorkItem = nil
         lastTrackedElement = nil
@@ -196,6 +200,34 @@ final class SelectionMonitor: ObservableObject {
         lastTrackedPID = nil
         lastTrackedWindowFrame = nil
         lastTrackedClipRect = nil
+    }
+
+    private func startTypingObserver(pid: pid_t, element: AXUIElement) {
+        stopTypingObserver()
+        var observer: AXObserver?
+        let callback: AXObserverCallback = { _, _, _, refcon in
+            guard let refcon else { return }
+            let monitor = Unmanaged<SelectionMonitor>.fromOpaque(refcon).takeUnretainedValue()
+            Task { @MainActor in
+                guard monitor.isPanelVisible?() == true else { return }
+                monitor.clearTracking()
+                monitor.onDismissRequested?()
+            }
+        }
+        guard AXObserverCreate(pid, callback, &observer) == .success, let observer else { return }
+        let refcon = Unmanaged.passUnretained(self).toOpaque()
+        AXObserverAddNotification(observer, element, kAXValueChangedNotification as CFString, refcon)
+        let appEl = AXUIElementCreateApplication(pid)
+        AXObserverAddNotification(observer, appEl, kAXFocusedUIElementChangedNotification as CFString, refcon)
+        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .defaultMode)
+        axTypingObserver = observer
+    }
+
+    private func stopTypingObserver() {
+        if let observer = axTypingObserver {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .defaultMode)
+            axTypingObserver = nil
+        }
     }
 
     private func syncTrackedBoundsAsync(from element: AXUIElement, checkOcclusion: Bool) {
@@ -246,6 +278,7 @@ final class SelectionMonitor: ObservableObject {
         permissionTimer?.invalidate()
         permissionTimer = nil
         pendingWorkItem?.cancel()
+        clearTracking()
     }
 
     func setEnabled(_ enabled: Bool) {
@@ -556,6 +589,7 @@ final class SelectionMonitor: ObservableObject {
         lastTrackedUsesMarkerRange = resolved?.usesMarkerRange ?? false
         lastTrackedAnchor = anchor
         lastTrackedClipRect = resolved.flatMap { Self.computeAncestorClipRect(from: $0.element) } ?? lastTrackedWindowFrame
+        startTypingObserver(pid: frontApp.processIdentifier, element: el)
 
         return TextSelectionEvent(
             text: "",
@@ -603,6 +637,10 @@ final class SelectionMonitor: ObservableObject {
         lastTrackedElement = validResolved?.element
         lastTrackedUsesMarkerRange = validResolved?.usesMarkerRange ?? false
         lastTrackedAnchor = anchor
+        let editable = isEditableElement(element)
+        if editable, let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier {
+            startTypingObserver(pid: pid, element: element)
+        }
 
         return TextSelectionEvent(
             text: selectedText,
@@ -610,7 +648,7 @@ final class SelectionMonitor: ObservableObject {
             selectionRect: validResolved?.rect,
             frontmostBundleID: bundleID,
             isInsertionMode: false,
-            isEditable: isEditableElement(element)
+            isEditable: editable
         )
     }
 
