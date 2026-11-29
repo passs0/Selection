@@ -489,9 +489,10 @@ final class SelectionMonitor: ObservableObject {
             return nil
         }
 
+        let elFrame = Self.readElementFrameStatic(el)
         if requireEmptyValue {
             // Only trigger when the click actually landed inside this text field's bounds
-            guard let elFrame = Self.readElementFrameStatic(el),
+            guard let elFrame,
                   elFrame.insetBy(dx: -2, dy: -2).contains(fallbackPoint) else {
                 return nil
             }
@@ -534,7 +535,21 @@ final class SelectionMonitor: ObservableObject {
         } else {
             validRect = nil
         }
-        let anchor = validRect.map { NSPoint(x: $0.midX, y: $0.minY) } ?? NSPoint(x: fallbackPoint.x, y: fallbackPoint.y - 8)
+
+        // For single-line/compact text fields (e.g. address bars, search fields), anchor below
+        // the text field frame so the pill never overlaps the input box or focus ring.
+        let anchor: NSPoint
+        let effectiveRect: NSRect?
+        if let elFrame, elFrame.height <= 56 {
+            let anchorX = validRect?.midX ?? fallbackPoint.x
+            anchor = NSPoint(x: anchorX, y: elFrame.minY - 4)
+            effectiveRect = elFrame
+        } else {
+            anchor = validRect.map { NSPoint(x: $0.midX, y: $0.minY - 6) }
+                ?? NSPoint(x: fallbackPoint.x, y: fallbackPoint.y - 16)
+            effectiveRect = validRect
+        }
+
         lastTrackedPID = frontApp.processIdentifier
         lastTrackedWindowFrame = readFrontmostWindowFrame(for: frontApp)
         lastTrackedElement = resolved?.element
@@ -545,7 +560,7 @@ final class SelectionMonitor: ObservableObject {
         return TextSelectionEvent(
             text: "",
             anchorPoint: anchor,
-            selectionRect: validRect,
+            selectionRect: effectiveRect,
             frontmostBundleID: frontApp.bundleIdentifier,
             isInsertionMode: true
         )
