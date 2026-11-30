@@ -217,8 +217,6 @@ final class SelectionMonitor: ObservableObject {
         guard AXObserverCreate(pid, callback, &observer) == .success, let observer else { return }
         let refcon = Unmanaged.passUnretained(self).toOpaque()
         AXObserverAddNotification(observer, element, kAXValueChangedNotification as CFString, refcon)
-        let appEl = AXUIElementCreateApplication(pid)
-        AXObserverAddNotification(observer, appEl, kAXFocusedUIElementChangedNotification as CFString, refcon)
         CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .defaultMode)
         axTypingObserver = observer
     }
@@ -572,15 +570,12 @@ final class SelectionMonitor: ObservableObject {
         // For single-line/compact text fields (e.g. address bars, search fields), anchor below
         // the text field frame so the pill never overlaps the input box or focus ring.
         let anchor: NSPoint
-        let effectiveRect: NSRect?
         if let elFrame, elFrame.height <= 56 {
             let anchorX = validRect?.midX ?? fallbackPoint.x
             anchor = NSPoint(x: anchorX, y: elFrame.minY - 4)
-            effectiveRect = elFrame
         } else {
             anchor = validRect.map { NSPoint(x: $0.midX, y: $0.minY - 6) }
                 ?? NSPoint(x: fallbackPoint.x, y: fallbackPoint.y - 16)
-            effectiveRect = validRect
         }
 
         lastTrackedPID = frontApp.processIdentifier
@@ -594,7 +589,7 @@ final class SelectionMonitor: ObservableObject {
         return TextSelectionEvent(
             text: "",
             anchorPoint: anchor,
-            selectionRect: effectiveRect,
+            selectionRect: validRect,
             frontmostBundleID: frontApp.bundleIdentifier,
             isInsertionMode: true
         )
@@ -813,7 +808,7 @@ final class SelectionMonitor: ObservableObject {
         }
         if CFEqual(hit, trackedElement) { return false }
         var current: AXUIElement? = hit
-        for _ in 0..<5 {
+        for _ in 0..<20 {
             guard let el = current else { break }
             if CFEqual(el, trackedElement) { return false }
             var parentRef: CFTypeRef?

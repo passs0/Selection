@@ -189,13 +189,17 @@ final class FloatingPanelController: NSObject {
     private func showNativeContextMenu() {
         panel?.orderOut(nil)
 
-        if onRequestShowAXMenu?() == true {
-            return
-        }
-
-        guard let primaryHeight = NSScreen.screens.first?.frame.height else { return }
+        let primaryHeight = CGDisplayBounds(CGMainDisplayID()).height
         let originalPoint = CGEvent(source: nil)?.location
-        let cgPoint = CGPoint(x: lastSelectionCenter.x, y: primaryHeight - lastSelectionCenter.y)
+        let selectionCGPoint = CGPoint(x: lastSelectionCenter.x, y: primaryHeight - lastSelectionCenter.y)
+        let cgPoint: CGPoint
+        if lastSelectionRect != nil,
+           let originalPoint,
+           hypot(selectionCGPoint.x - originalPoint.x, selectionCGPoint.y - originalPoint.y) < 300 {
+            cgPoint = selectionCGPoint
+        } else {
+            cgPoint = originalPoint ?? selectionCGPoint
+        }
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) {
             guard let source = CGEventSource(stateID: .hidSystemState),
