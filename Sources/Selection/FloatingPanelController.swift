@@ -15,6 +15,7 @@ final class FloatingPanelController: NSObject {
     private var lastAnchor: NSPoint = .zero
     private var lastSelectionRect: NSRect?
     private var lastSelectionCenter: NSPoint = .zero
+    private var isScrollHidden: Bool = false
 
     var isVisible: Bool { panel?.isVisible == true }
 
@@ -34,6 +35,7 @@ final class FloatingPanelController: NSObject {
     }
 
     func show(for event: TextSelectionEvent) {
+        isScrollHidden = false
         state.reset(
             text: event.text,
             bundleID: event.frontmostBundleID,
@@ -77,7 +79,7 @@ final class FloatingPanelController: NSObject {
             panel.orderOut(nil)
             return
         }
-        if !panel.isVisible {
+        if !isScrollHidden, !panel.isVisible {
             panel.alphaValue = 1
             panel.orderFrontRegardless()
         }
@@ -87,16 +89,36 @@ final class FloatingPanelController: NSObject {
     func setScrollVisible(_ visible: Bool) {
         guard let panel else { return }
         if visible {
+            isScrollHidden = false
             if !panel.isVisible {
-                panel.alphaValue = 1
+                panel.alphaValue = 0
                 panel.orderFrontRegardless()
             }
-        } else if panel.isVisible {
-            panel.orderOut(nil)
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.16
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                panel.animator().alphaValue = 1
+            }
+        } else {
+            guard !isScrollHidden else { return }
+            isScrollHidden = true
+            guard panel.isVisible else { return }
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = 0.10
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
+                panel.animator().alphaValue = 0
+            }, completionHandler: { [weak self, weak panel] in
+                Task { @MainActor in
+                    if self?.isScrollHidden == true {
+                        panel?.orderOut(nil)
+                    }
+                }
+            })
         }
     }
 
     func dismiss(immediate: Bool = false) {
+        isScrollHidden = false
         guard let panel, panel.isVisible else { return }
         if immediate {
             panel.orderOut(nil)

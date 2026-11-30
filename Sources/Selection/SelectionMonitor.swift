@@ -140,29 +140,14 @@ final class SelectionMonitor: ObservableObject {
                 return
             }
 
-            guard let element = self.lastTrackedElement else {
+            guard self.lastTrackedElement != nil else {
                 self.clearTracking()
                 self.onDismissRequested?()
                 return
             }
 
-            let now = ProcessInfo.processInfo.systemUptime
-            if now - self.lastScrollAXQueryTime >= 0.008 {
-                self.lastScrollAXQueryTime = now
-                if let rect = self.readBoundsFast(from: element, useMarkerRange: self.lastTrackedUsesMarkerRange) {
-                    let clip = self.lastTrackedClipRect ?? self.lastTrackedWindowFrame
-                    if let clip, !clip.intersects(rect) {
-                        self.onScrollVisibilityChanged?(false)
-                    } else {
-                        let anchor = NSPoint(x: rect.midX, y: rect.minY)
-                        self.lastTrackedAnchor = anchor
-                        self.onScrollVisibilityChanged?(true)
-                        self.onSelectionMoved?(anchor, rect)
-                    }
-                } else {
-                    self.onScrollVisibilityChanged?(false)
-                }
-            }
+            // iOS-style scroll behavior: fade out immediately on scroll, then reappear once scrolling settles
+            self.onScrollVisibilityChanged?(false)
 
             self.scrollSettleWorkItem?.cancel()
             let settle = DispatchWorkItem { [weak self] in
@@ -170,7 +155,7 @@ final class SelectionMonitor: ObservableObject {
                 self.syncTrackedBoundsAsync(from: el, checkOcclusion: true)
             }
             self.scrollSettleWorkItem = settle
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: settle)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: settle)
         }
 
         keyDownMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
@@ -262,8 +247,8 @@ final class SelectionMonitor: ObservableObject {
                 }
                 let anchor = NSPoint(x: rect.midX, y: rect.minY)
                 self.lastTrackedAnchor = anchor
-                self.onScrollVisibilityChanged?(true)
                 self.onSelectionMoved?(anchor, rect)
+                self.onScrollVisibilityChanged?(true)
             }
         }
     }
@@ -788,7 +773,9 @@ final class SelectionMonitor: ObservableObject {
                 continue
             }
             let layer = (info[kCGWindowLayer as String] as? Int) ?? 0
-            if layer < 0 { continue }
+            if layer != 0 { continue }
+            let alpha = (info[kCGWindowAlpha as String] as? Double) ?? 1.0
+            if alpha <= 0.05 { continue }
             if let boundsDict = info[kCGWindowBounds as String] as? [String: Any],
                let rect = CGRect(dictionaryRepresentation: boundsDict as CFDictionary),
                rect.contains(cgPoint) {
@@ -807,10 +794,24 @@ final class SelectionMonitor: ObservableObject {
             return false
         }
         if CFEqual(hit, trackedElement) { return false }
+        // Check if hit is a descendant of trackedElement
         var current: AXUIElement? = hit
         for _ in 0..<20 {
             guard let el = current else { break }
             if CFEqual(el, trackedElement) { return false }
+            var parentRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(el, kAXParentAttribute as CFString, &parentRef) == .success,
+               let parent = parentRef {
+                current = (parent as! AXUIElement)
+            } else {
+                break
+            }
+        }
+        // Check if hit is an ancestor of trackedElement (e.g. AXScrollArea / AXWebArea)
+        current = trackedElement
+        for _ in 0..<20 {
+            guard let el = current else { break }
+            if CFEqual(el, hit) { return false }
             var parentRef: CFTypeRef?
             if AXUIElementCopyAttributeValue(el, kAXParentAttribute as CFString, &parentRef) == .success,
                let parent = parentRef {
