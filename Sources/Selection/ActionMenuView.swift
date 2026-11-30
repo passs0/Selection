@@ -15,7 +15,6 @@ final class PopoverState: ObservableObject {
     @Published var isInsertionMode: Bool = false
     @Published var isEditable: Bool = false
     @Published var mode: PopoverDisplayMode = .compactPill
-    @Published var isPresented: Bool = false
 
     var onRequestResize: (() -> Void)?
     var onDismiss: (() -> Void)?
@@ -27,7 +26,6 @@ final class PopoverState: ObservableObject {
         self.isInsertionMode = isInsertionMode
         self.isEditable = isEditable
         mode = .compactPill
-        isPresented = false
     }
 }
 
@@ -50,13 +48,6 @@ struct ActionMenuView: View {
                     translateResultView(translated: translated, sourceLang: sourceLang, isLoading: isLoading)
                 }
             }
-            .scaleEffect(
-                x: state.isPresented ? 1.0 : 0.72,
-                y: state.isPresented ? 1.0 : 0.35,
-                anchor: .top
-            )
-            .opacity(state.isPresented ? 1.0 : 0.0)
-            .animation(.spring(response: 0.28, dampingFraction: 0.78), value: state.isPresented)
         }
         .padding(32)
         .fixedSize()
