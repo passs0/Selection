@@ -16,6 +16,7 @@ final class FloatingPanelController: NSObject {
     private var lastSelectionRect: NSRect?
     private var lastSelectionCenter: NSPoint = .zero
     private var isScrollHidden: Bool = false
+    private var visibilityGeneration: Int = 0
 
     var isVisible: Bool { panel?.isVisible == true }
 
@@ -55,12 +56,13 @@ final class FloatingPanelController: NSObject {
         }
 
         resizePanelKeepingAnchor(initialShow: true)
-        panel?.alphaValue = 0
+        visibilityGeneration += 1
+        let gen = visibilityGeneration
+        panel?.alphaValue = 1
         panel?.orderFrontRegardless()
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.14
-            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            panel?.animator().alphaValue = 1
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.visibilityGeneration == gen, !self.isScrollHidden else { return }
+            self.state.isPresented = true
         }
     }
 
@@ -90,49 +92,45 @@ final class FloatingPanelController: NSObject {
         guard let panel else { return }
         if visible {
             isScrollHidden = false
+            visibilityGeneration += 1
+            let gen = visibilityGeneration
             if !panel.isVisible {
-                panel.alphaValue = 0
+                state.isPresented = false
+                panel.alphaValue = 1
                 panel.orderFrontRegardless()
             }
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.16
-                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                panel.animator().alphaValue = 1
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.visibilityGeneration == gen, !self.isScrollHidden else { return }
+                self.state.isPresented = true
             }
         } else {
             guard !isScrollHidden else { return }
             isScrollHidden = true
             guard panel.isVisible else { return }
-            NSAnimationContext.runAnimationGroup({ ctx in
-                ctx.duration = 0.10
-                ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
-                panel.animator().alphaValue = 0
-            }, completionHandler: { [weak self, weak panel] in
-                Task { @MainActor in
-                    if self?.isScrollHidden == true {
-                        panel?.orderOut(nil)
-                    }
-                }
-            })
+            visibilityGeneration += 1
+            let gen = visibilityGeneration
+            state.isPresented = false
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self, weak panel] in
+                guard let self, self.visibilityGeneration == gen, self.isScrollHidden else { return }
+                panel?.orderOut(nil)
+            }
         }
     }
 
     func dismiss(immediate: Bool = false) {
         isScrollHidden = false
+        visibilityGeneration += 1
+        let gen = visibilityGeneration
+        state.isPresented = false
         guard let panel, panel.isVisible else { return }
         if immediate {
             panel.orderOut(nil)
             return
         }
-        NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.12
-            ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
-            panel.animator().alphaValue = 0
-        }, completionHandler: { [weak panel] in
-            Task { @MainActor in
-                panel?.orderOut(nil)
-            }
-        })
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self, weak panel] in
+            guard let self, self.visibilityGeneration == gen else { return }
+            panel?.orderOut(nil)
+        }
     }
 
     private func createPanel() {

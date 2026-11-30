@@ -15,6 +15,7 @@ final class PopoverState: ObservableObject {
     @Published var isInsertionMode: Bool = false
     @Published var isEditable: Bool = false
     @Published var mode: PopoverDisplayMode = .compactPill
+    @Published var isPresented: Bool = false
 
     var onRequestResize: (() -> Void)?
     var onDismiss: (() -> Void)?
@@ -26,6 +27,7 @@ final class PopoverState: ObservableObject {
         self.isInsertionMode = isInsertionMode
         self.isEditable = isEditable
         mode = .compactPill
+        isPresented = false
     }
 }
 
@@ -37,15 +39,24 @@ struct ActionMenuView: View {
     @State private var showSystemTranslate: Bool = false
 
     var body: some View {
-        Group {
-            switch state.mode {
-            case .compactPill:
-                compactPillView
-            case .lookUpResult(let definition):
-                lookUpResultView(definition: definition)
-            case .translateResult(let translated, let sourceLang, let isLoading):
-                translateResultView(translated: translated, sourceLang: sourceLang, isLoading: isLoading)
+        AdaptiveGlassContainer {
+            Group {
+                switch state.mode {
+                case .compactPill:
+                    compactPillView
+                case .lookUpResult(let definition):
+                    lookUpResultView(definition: definition)
+                case .translateResult(let translated, let sourceLang, let isLoading):
+                    translateResultView(translated: translated, sourceLang: sourceLang, isLoading: isLoading)
+                }
             }
+            .scaleEffect(
+                x: state.isPresented ? 1.0 : 0.72,
+                y: state.isPresented ? 1.0 : 0.35,
+                anchor: .top
+            )
+            .opacity(state.isPresented ? 1.0 : 0.0)
+            .animation(.spring(response: 0.28, dampingFraction: 0.78), value: state.isPresented)
         }
         .padding(32)
         .fixedSize()
@@ -188,7 +199,7 @@ struct ActionMenuView: View {
         .padding(.leading, 10)
         .padding(.trailing, 6)
         .padding(.vertical, 5)
-        .background(AdaptiveGlassBackground(isClear: true, isCapsule: true))
+        .adaptiveLiquidGlass(isCapsule: true, interactive: true, namespace: glassNamespace)
         .onSecondaryClick {
             state.onShowNativeMenu?()
         }
@@ -265,7 +276,7 @@ struct ActionMenuView: View {
         }
         .padding(14)
         .frame(width: 300)
-        .background(AdaptiveGlassBackground(isClear: false, cornerRadius: 22, isCapsule: false))
+        .adaptiveLiquidGlass(isCapsule: false, cornerRadius: 22, interactive: false, namespace: glassNamespace)
     }
 
     // MARK: - Inline Translate Card
@@ -367,7 +378,7 @@ struct ActionMenuView: View {
         }
         .padding(14)
         .frame(width: 300)
-        .background(AdaptiveGlassBackground(isClear: false, cornerRadius: 22, isCapsule: false))
+        .adaptiveLiquidGlass(isCapsule: false, cornerRadius: 22, interactive: false, namespace: glassNamespace)
     }
 
     // MARK: - Helpers
@@ -437,60 +448,41 @@ struct ActionMenuView: View {
     }
 }
 
-struct AdaptiveGlassBackground: View {
-    var isClear: Bool = true
-    var cornerRadius: CGFloat = 22
-    var isCapsule: Bool = false
+private struct AdaptiveGlassContainer<Content: View>: View {
+    @ViewBuilder let content: () -> Content
 
     var body: some View {
         if #available(macOS 26.0, *) {
-            LiquidGlassNSView(isClear: isClear, cornerRadius: cornerRadius, isCapsule: isCapsule)
+            GlassEffectContainer(spacing: 8) {
+                content()
+            }
         } else {
-            VibrancyNSView(cornerRadius: cornerRadius, isCapsule: isCapsule)
+            content()
         }
     }
 }
 
-@available(macOS 26.0, *)
-private struct LiquidGlassNSView: NSViewRepresentable {
-    var isClear: Bool
-    var cornerRadius: CGFloat
-    var isCapsule: Bool
-
-    func makeNSView(context: Context) -> GlassContainerNSView {
-        let view = GlassContainerNSView()
-        view.glassView.style = isClear ? .clear : .regular
-        view.isCapsule = isCapsule
-        view.fixedCornerRadius = cornerRadius
-        return view
-    }
-
-    func updateNSView(_ nsView: GlassContainerNSView, context: Context) {
-        nsView.glassView.style = isClear ? .clear : .regular
-        nsView.isCapsule = isCapsule
-        nsView.fixedCornerRadius = cornerRadius
-        nsView.needsLayout = true
-    }
-
-    final class GlassContainerNSView: NSView {
-        let glassView = NSGlassEffectView()
-        var isCapsule = false
-        var fixedCornerRadius: CGFloat = 22
-
-        override init(frame frameRect: NSRect) {
-            super.init(frame: frameRect)
-            glassView.autoresizingMask = [.width, .height]
-            addSubview(glassView)
-        }
-
-        required init?(coder: NSCoder) {
-            fatalError("init(coder:) has not been implemented")
-        }
-
-        override func layout() {
-            super.layout()
-            glassView.frame = bounds
-            glassView.cornerRadius = isCapsule ? bounds.height / 2 : fixedCornerRadius
+private extension View {
+    @ViewBuilder
+    func adaptiveLiquidGlass(
+        isCapsule: Bool,
+        cornerRadius: CGFloat = 22,
+        interactive: Bool,
+        namespace: Namespace.ID
+    ) -> some View {
+        if #available(macOS 26.0, *) {
+            let glass: Glass = interactive ? .regular.interactive() : .regular
+            if isCapsule {
+                self
+                    .glassEffect(glass, in: Capsule())
+                    .glassEffectID("surface", in: namespace)
+            } else {
+                self
+                    .glassEffect(glass, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+                    .glassEffectID("surface", in: namespace)
+            }
+        } else {
+            self.background(VibrancyNSView(cornerRadius: cornerRadius, isCapsule: isCapsule))
         }
     }
 }
