@@ -462,7 +462,7 @@ private extension View {
         namespace: Namespace.ID
     ) -> some View {
         if #available(macOS 26.0, *) {
-            let glass: Glass = interactive ? .regular.interactive() : .regular
+            let glass: Glass = interactive ? .clear.interactive() : .regular
             if isCapsule {
                 self
                     .glassEffect(glass, in: Capsule())
