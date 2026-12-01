@@ -29,9 +29,9 @@
 
 ## Install
 
-Download **`Selection-1.4.10.dmg`** from [Releases](https://github.com/passs0/Selection/releases/latest) and drag `Selection.app` to `/Applications`.
+Download **`Selection-1.4.11.dmg`** from [Releases](https://github.com/passs0/Selection/releases/latest) and drag `Selection.app` to `/Applications`.
 
-Grant **Accessibility** permission in **System Settings → Privacy & Security → Accessibility** so Selection can read selected text across apps.
+Grant **System & App Protection Override** (macOS 27.3+) or **Accessibility** (macOS 15–26) in **System Settings → Privacy & Security** so Selection can read selected text across apps.
 
 Or build from source:
 ```zsh

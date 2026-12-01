@@ -271,6 +271,13 @@ final class SelectionMonitor: ObservableObject {
         }
     }
 
+    static var permissionDisplayName: String {
+        if ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27 {
+            return "System & App Protection Override"
+        }
+        return "Accessibility"
+    }
+
     func refreshAccessibilityStatus() {
         isAccessibilityGranted = AXIsProcessTrusted()
     }
@@ -278,6 +285,17 @@ final class SelectionMonitor: ObservableObject {
     func requestAccessibilityPermission() {
         let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
         _ = AXIsProcessTrustedWithOptions(options)
+
+        let urls = [
+            "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility",
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+        ]
+        for raw in urls {
+            if let url = URL(string: raw), NSWorkspace.shared.open(url) {
+                break
+            }
+        }
+
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
             self?.refreshAccessibilityStatus()
         }

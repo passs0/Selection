@@ -125,9 +125,10 @@ final class SelectionApp: NSObject, NSApplicationDelegate {
 
     private func permissionTitle() -> String {
         monitor.refreshAccessibilityStatus()
+        let name = SelectionMonitor.permissionDisplayName
         return monitor.isAccessibilityGranted
-            ? "Accessibility: Granted"
-            : "Grant Accessibility Permission..."
+            ? "\(name): Granted"
+            : "Grant \(name) Permission..."
     }
 
     @objc private func toggleAutoShow() {

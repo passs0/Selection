@@ -28,11 +28,11 @@ struct SettingsView: View {
                         .font(.title3)
 
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Accessibility Access")
+                        Text(SelectionMonitor.permissionDisplayName)
                             .font(.headline)
                         Text(monitor.isAccessibilityGranted
                              ? "Granted — text selection works across apps."
-                             : "Required to read selected text automatically.")
+                             : "Required in Privacy & Security → \(SelectionMonitor.permissionDisplayName).")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
