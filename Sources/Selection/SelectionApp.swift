@@ -78,6 +78,10 @@ final class SelectionApp: NSObject, NSApplicationDelegate {
                 self?.statusMenuController?.dismiss()
                 self?.openSettings()
             },
+            onCheckUpdates: { [weak self] in
+                self?.statusMenuController?.dismiss()
+                UpdateChecker.check(repo: "passs0/Selection", appName: "Selection")
+            },
             onQuit: { [weak self] in
                 self?.statusMenuController?.dismiss()
                 self?.quitApp()
@@ -124,6 +128,10 @@ final class SelectionApp: NSObject, NSApplicationDelegate {
         settingsWindow?.makeKeyAndOrderFront(nil)
     }
 
+    @objc private func checkForUpdates() {
+        UpdateChecker.check(repo: "passs0/Selection", appName: "Selection")
+    }
+
     @objc private func quitApp() {
         NSApp.terminate(nil)
     }
@@ -133,6 +141,10 @@ final class SelectionApp: NSObject, NSApplicationDelegate {
 
         let appMenuItem = NSMenuItem()
         let appMenu = NSMenu()
+        let updateItem = NSMenuItem(title: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: "")
+        updateItem.target = self
+        appMenu.addItem(updateItem)
+        appMenu.addItem(.separator())
         let settingsItem = NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
         settingsItem.target = self
         appMenu.addItem(settingsItem)
@@ -184,6 +196,7 @@ private final class StatusMenuPanelController {
         onTriggerManual: @escaping () -> Void,
         onPermissionAction: @escaping () -> Void,
         onOpenSettings: @escaping () -> Void,
+        onCheckUpdates: @escaping () -> Void,
         onQuit: @escaping () -> Void
     ) {
         let rootView = StatusBarMenuView(
@@ -191,6 +204,7 @@ private final class StatusMenuPanelController {
             onTriggerManual: onTriggerManual,
             onPermissionAction: onPermissionAction,
             onOpenSettings: onOpenSettings,
+            onCheckUpdates: onCheckUpdates,
             onQuit: onQuit
         )
         let hosting = NSHostingView(rootView: rootView)
@@ -279,6 +293,7 @@ private struct StatusBarMenuView: View {
     var onTriggerManual: () -> Void
     var onPermissionAction: () -> Void
     var onOpenSettings: () -> Void
+    var onCheckUpdates: () -> Void
     var onQuit: () -> Void
 
     var body: some View {
@@ -321,6 +336,13 @@ private struct StatusBarMenuView: View {
                 onOpenSettings()
             }
 
+            StatusMenuRow(
+                icon: "arrow.triangle.2.circlepath",
+                title: "Check for Updates…"
+            ) {
+                onCheckUpdates()
+            }
+
             Divider()
                 .padding(.vertical, 4)
                 .padding(.horizontal, 6)
@@ -333,14 +355,15 @@ private struct StatusBarMenuView: View {
                 onQuit()
             }
         }
-        .padding(8)
-        .fixedSize()
+        .padding(.horizontal, 8)
+        .padding(.vertical, 8)
+        .frame(width: 276)
         .background {
             if #available(macOS 26.0, *) {
                 Color.clear
-                    .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
             } else {
-                VibrancyNSView(cornerRadius: 14, isCapsule: false)
+                VibrancyNSView(cornerRadius: 18, isCapsule: false)
             }
         }
         .padding(20)
@@ -381,16 +404,16 @@ private struct StatusMenuRow: View {
                         .foregroundStyle(.secondary)
                 } else if let shortcut {
                     Text(shortcut)
-                        .font(.system(size: 12))
+                        .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.tertiary)
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5.5)
             .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             .background {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(Color.primary.opacity(isHovered ? 0.10 : 0))
+                    .fill(Color.primary.opacity(isHovered ? 0.09 : 0))
             }
         }
         .buttonStyle(.plain)
