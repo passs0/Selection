@@ -188,6 +188,7 @@ private final class StatusMenuPanelController {
     private weak var anchorButton: NSStatusBarButton?
     private var clickOutsideMonitor: Any?
     private var keyMonitor: Any?
+    private var appActivateObserver: NSObjectProtocol?
 
     var isVisible: Bool { panel.isVisible }
 
@@ -280,11 +281,23 @@ private final class StatusMenuPanelController {
                 }
             }
         }
+        appActivateObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                if self?.panel.isVisible == true {
+                    self?.dismiss()
+                }
+            }
+        }
     }
 
     private func removeMonitors() {
         if let m = clickOutsideMonitor { NSEvent.removeMonitor(m); clickOutsideMonitor = nil }
         if let m = keyMonitor { NSEvent.removeMonitor(m); keyMonitor = nil }
+        if let o = appActivateObserver { NSWorkspace.shared.notificationCenter.removeObserver(o); appActivateObserver = nil }
     }
 }
 
