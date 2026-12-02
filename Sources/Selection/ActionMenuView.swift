@@ -478,7 +478,7 @@ private extension View {
     }
 }
 
-private struct VibrancyNSView: NSViewRepresentable {
+struct VibrancyNSView: NSViewRepresentable {
     var cornerRadius: CGFloat
     var isCapsule: Bool
 
@@ -552,7 +552,7 @@ struct HoverHighlightButtonStyle: ButtonStyle {
     }
 }
 
-private struct AlwaysActiveTrackingView: NSViewRepresentable {
+struct AlwaysActiveTrackingView: NSViewRepresentable {
     var onHoverChange: (Bool) -> Void
 
     func makeNSView(context: Context) -> TrackingNSView {
