@@ -88,15 +88,27 @@ final class SelectionAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc func openSettings() {
+        let wasVisible = settingsWindow?.isVisible == true
         if settingsWindow == nil {
             let view = SettingsView(monitor: monitor)
             let hosting = NSHostingController(rootView: view)
             let window = NSWindow(contentViewController: hosting)
             window.title = "Selection Settings"
             window.styleMask = [.titled, .closable, .miniaturizable]
-            window.center()
+            window.setContentSize(NSSize(width: 480, height: 390))
             window.isReleasedWhenClosed = false
             self.settingsWindow = window
+        }
+        if !wasVisible, let window = settingsWindow {
+            let mouseLoc = NSEvent.mouseLocation
+            let screen = NSScreen.screens.first(where: { $0.frame.contains(mouseLoc) }) ?? NSScreen.main
+            if let vf = screen?.visibleFrame {
+                let x = round(vf.midX - window.frame.width / 2)
+                let y = round(vf.midY - window.frame.height / 2)
+                window.setFrameOrigin(NSPoint(x: x, y: y))
+            } else {
+                window.center()
+            }
         }
         NSApp.activate(ignoringOtherApps: true)
         settingsWindow?.makeKeyAndOrderFront(nil)

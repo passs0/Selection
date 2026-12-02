@@ -86,7 +86,7 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 440, height: 300)
+        .frame(width: 480, height: 390)
         .onAppear {
             monitor.refreshAccessibilityStatus()
         }
