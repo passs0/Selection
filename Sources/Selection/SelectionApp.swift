@@ -7,9 +7,8 @@ final class SelectionApp: NSObject, NSApplicationDelegate {
     private let monitor = SelectionMonitor()
     private let panelController = FloatingPanelController()
     private var statusItem: NSStatusItem?
+    private var statusPopover: NSPopover?
     private var settingsWindow: NSWindow?
-    private var toggleMenuItem: NSMenuItem?
-    private var permissionMenuItem: NSMenuItem?
 
     static func main() {
         let app = NSApplication.shared
@@ -59,84 +58,53 @@ final class SelectionApp: NSObject, NSApplicationDelegate {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = item.button {
             button.image = NSImage(systemSymbolName: "character.cursor.ibeam", accessibilityDescription: "Selection")
+            button.target = self
+            button.action = #selector(toggleStatusPopover)
         }
 
-        let menu = NSMenu()
-
-        let autoShow = UserDefaults.standard.object(forKey: "autoShowEnabled") as? Bool ?? true
-        let toggleItem = NSMenuItem(
-            title: "Auto-Show on Text Selection",
-            action: #selector(toggleAutoShow),
-            keyEquivalent: ""
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.animates = true
+        popover.contentViewController = NSHostingController(
+            rootView: StatusBarMenuView(
+                monitor: monitor,
+                onTriggerManual: { [weak self] in
+                    self?.closeStatusPopover()
+                    DispatchQueue.main.async {
+                        self?.triggerManual()
+                    }
+                },
+                onPermissionAction: { [weak self] in
+                    self?.closeStatusPopover()
+                    self?.handlePermissionClick()
+                },
+                onOpenSettings: { [weak self] in
+                    self?.closeStatusPopover()
+                    self?.openSettings()
+                },
+                onQuit: { [weak self] in
+                    self?.closeStatusPopover()
+                    self?.quitApp()
+                }
+            )
         )
-        toggleItem.target = self
-        toggleItem.state = autoShow ? .on : .off
-        toggleItem.image = NSImage(systemSymbolName: "cursorarrow.click", accessibilityDescription: nil)
-        menu.addItem(toggleItem)
-        self.toggleMenuItem = toggleItem
-
-        let triggerItem = NSMenuItem(
-            title: "Show Bar for Selection / Clipboard",
-            action: #selector(triggerManual),
-            keyEquivalent: ""
-        )
-        triggerItem.target = self
-        triggerItem.image = NSImage(systemSymbolName: "text.viewfinder", accessibilityDescription: nil)
-        menu.addItem(triggerItem)
-
-        menu.addItem(.separator())
-
-        let permItem = NSMenuItem(
-            title: permissionTitle(),
-            action: #selector(handlePermissionClick),
-            keyEquivalent: ""
-        )
-        permItem.target = self
-        permItem.image = NSImage(
-            systemSymbolName: monitor.isAccessibilityGranted ? "checkmark.shield" : "hand.raised",
-            accessibilityDescription: nil
-        )
-        menu.addItem(permItem)
-        self.permissionMenuItem = permItem
-
-        let settingsItem = NSMenuItem(
-            title: "Settings...",
-            action: #selector(openSettings),
-            keyEquivalent: ","
-        )
-        settingsItem.target = self
-        settingsItem.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil)
-        menu.addItem(settingsItem)
-
-        menu.addItem(.separator())
-
-        let quitItem = NSMenuItem(
-            title: "Quit Selection",
-            action: #selector(quitApp),
-            keyEquivalent: "q"
-        )
-        quitItem.target = self
-        quitItem.image = NSImage(systemSymbolName: "power", accessibilityDescription: nil)
-        menu.addItem(quitItem)
-
-        item.menu = menu
+        self.statusPopover = popover
         self.statusItem = item
     }
 
-    private func permissionTitle() -> String {
-        monitor.refreshAccessibilityStatus()
-        let name = SelectionMonitor.permissionDisplayName
-        return monitor.isAccessibilityGranted
-            ? "\(name): Granted"
-            : "Grant \(name) Permission..."
+    @objc private func toggleStatusPopover() {
+        guard let popover = statusPopover, let button = statusItem?.button else { return }
+        if popover.isShown {
+            popover.performClose(nil)
+        } else {
+            monitor.refreshAccessibilityStatus()
+            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+            popover.contentViewController?.view.window?.makeKey()
+        }
     }
 
-    @objc private func toggleAutoShow() {
-        let current = UserDefaults.standard.object(forKey: "autoShowEnabled") as? Bool ?? true
-        let next = !current
-        UserDefaults.standard.set(next, forKey: "autoShowEnabled")
-        monitor.setEnabled(next)
-        toggleMenuItem?.state = next ? .on : .off
+    private func closeStatusPopover() {
+        statusPopover?.performClose(nil)
     }
 
     @objc private func triggerManual() {
@@ -150,7 +118,6 @@ final class SelectionApp: NSObject, NSApplicationDelegate {
         } else {
             openSettings()
         }
-        permissionMenuItem?.title = permissionTitle()
     }
 
     @objc private func openSettings() {
@@ -210,5 +177,120 @@ final class SelectionApp: NSObject, NSApplicationDelegate {
 
         NSApp.mainMenu = mainMenu
         NSApp.windowsMenu = windowMenu
+    }
+}
+
+private struct StatusBarMenuView: View {
+    @ObservedObject var monitor: SelectionMonitor
+    @AppStorage("autoShowEnabled") private var autoShowEnabled: Bool = true
+    var onTriggerManual: () -> Void
+    var onPermissionAction: () -> Void
+    var onOpenSettings: () -> Void
+    var onQuit: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            StatusMenuRow(
+                icon: "cursorarrow.click",
+                title: "Auto-Show on Text Selection",
+                isChecked: autoShowEnabled
+            ) {
+                autoShowEnabled.toggle()
+                monitor.setEnabled(autoShowEnabled)
+            }
+
+            StatusMenuRow(
+                icon: "text.viewfinder",
+                title: "Show Bar for Selection / Clipboard"
+            ) {
+                onTriggerManual()
+            }
+
+            Divider()
+                .padding(.vertical, 4)
+                .padding(.horizontal, 6)
+
+            StatusMenuRow(
+                icon: monitor.isAccessibilityGranted ? "checkmark.shield" : "hand.raised",
+                iconColor: monitor.isAccessibilityGranted ? .green : .orange,
+                title: monitor.isAccessibilityGranted
+                    ? "\(SelectionMonitor.permissionDisplayName): Granted"
+                    : "Grant \(SelectionMonitor.permissionDisplayName)..."
+            ) {
+                onPermissionAction()
+            }
+
+            StatusMenuRow(
+                icon: "gearshape",
+                title: "Settings…",
+                shortcut: "⌘,"
+            ) {
+                onOpenSettings()
+            }
+
+            Divider()
+                .padding(.vertical, 4)
+                .padding(.horizontal, 6)
+
+            StatusMenuRow(
+                icon: "power",
+                title: "Quit Selection",
+                shortcut: "⌘Q"
+            ) {
+                onQuit()
+            }
+        }
+        .padding(8)
+        .frame(minWidth: 270)
+    }
+}
+
+private struct StatusMenuRow: View {
+    let icon: String
+    var iconColor: Color? = nil
+    let title: String
+    var isChecked: Bool = false
+    var shortcut: String? = nil
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: icon)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(iconColor ?? .secondary)
+                    .frame(width: 18)
+
+                Text(title)
+                    .font(.system(size: 13))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+
+                Spacer(minLength: 12)
+
+                if isChecked {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                } else if let shortcut {
+                    Text(shortcut)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .background {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.primary.opacity(isHovered ? 0.09 : 0))
+            }
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            isHovered = hovering
+        }
     }
 }
