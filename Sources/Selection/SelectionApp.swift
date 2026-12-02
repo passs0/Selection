@@ -12,7 +12,10 @@ struct SelectionApp: App {
                 onTriggerManual: { appDelegate.triggerManualFromMenu() },
                 onPermissionAction: { appDelegate.handlePermissionClick() },
                 onOpenSettings: { appDelegate.openSettings() },
-                onCheckUpdates: { UpdateChecker.check(repo: "passs0/Selection", appName: "Selection") },
+                onCheckUpdates: {
+                    appDelegate.dismissMenuBarExtraWindow()
+                    UpdateChecker.check(repo: "passs0/Selection", appName: "Selection")
+                },
                 onQuit: { appDelegate.quitApp() }
             )
             .onAppear {
@@ -68,7 +71,14 @@ final class SelectionAppDelegate: NSObject, NSApplicationDelegate {
         monitor.stop()
     }
 
+    func dismissMenuBarExtraWindow() {
+        if let win = NSApp.keyWindow, win !== settingsWindow {
+            win.orderOut(nil)
+        }
+    }
+
     func triggerManualFromMenu() {
+        dismissMenuBarExtraWindow()
         DispatchQueue.main.async { [weak self] in
             self?.triggerManual()
         }
@@ -79,6 +89,7 @@ final class SelectionAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc func handlePermissionClick() {
+        dismissMenuBarExtraWindow()
         monitor.refreshAccessibilityStatus()
         if !monitor.isAccessibilityGranted {
             monitor.requestAccessibilityPermission()
@@ -88,6 +99,7 @@ final class SelectionAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc func openSettings() {
+        dismissMenuBarExtraWindow()
         let wasVisible = settingsWindow?.isVisible == true
         if settingsWindow == nil {
             let view = SettingsView(monitor: monitor)
@@ -168,6 +180,7 @@ final class SelectionAppDelegate: NSObject, NSApplicationDelegate {
 }
 
 private struct StatusBarMenuView: View {
+    @Environment(\.dismiss) private var dismiss
     @ObservedObject var monitor: SelectionMonitor
     @AppStorage("autoShowEnabled") private var autoShowEnabled: Bool = true
     var onTriggerManual: () -> Void
@@ -202,6 +215,7 @@ private struct StatusBarMenuView: View {
                 icon: "text.viewfinder",
                 title: "Show Bar for Selection / Clipboard"
             ) {
+                dismiss()
                 onTriggerManual()
             }
 
@@ -216,6 +230,7 @@ private struct StatusBarMenuView: View {
                     ? "\(SelectionMonitor.permissionDisplayName): Granted"
                     : "Grant \(SelectionMonitor.permissionDisplayName)..."
             ) {
+                dismiss()
                 onPermissionAction()
             }
 
@@ -224,6 +239,7 @@ private struct StatusBarMenuView: View {
                 title: "Settings…",
                 shortcut: "⌘,"
             ) {
+                dismiss()
                 onOpenSettings()
             }
 
@@ -231,6 +247,7 @@ private struct StatusBarMenuView: View {
                 icon: "arrow.triangle.2.circlepath",
                 title: "Check for Updates…"
             ) {
+                dismiss()
                 onCheckUpdates()
             }
 
