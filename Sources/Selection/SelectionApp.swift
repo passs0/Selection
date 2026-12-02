@@ -2,25 +2,39 @@ import AppKit
 import SwiftUI
 
 @main
+struct SelectionApp: App {
+    @NSApplicationDelegateAdaptor(SelectionAppDelegate.self) private var appDelegate
+
+    var body: some Scene {
+        MenuBarExtra {
+            StatusBarMenuView(
+                monitor: appDelegate.monitor,
+                onTriggerManual: { appDelegate.triggerManualFromMenu() },
+                onPermissionAction: { appDelegate.handlePermissionClick() },
+                onOpenSettings: { appDelegate.openSettings() },
+                onCheckUpdates: { UpdateChecker.check(repo: "passs0/Selection", appName: "Selection") },
+                onQuit: { appDelegate.quitApp() }
+            )
+            .onAppear {
+                appDelegate.monitor.refreshAccessibilityStatus()
+            }
+        } label: {
+            Image(systemName: "character.cursor.ibeam")
+                .accessibilityLabel("Selection")
+        }
+        .menuBarExtraStyle(.window)
+    }
+}
+
 @MainActor
-final class SelectionApp: NSObject, NSApplicationDelegate {
-    private let monitor = SelectionMonitor()
+final class SelectionAppDelegate: NSObject, NSApplicationDelegate {
+    let monitor = SelectionMonitor()
     private let panelController = FloatingPanelController()
-    private var statusItem: NSStatusItem?
-    private var statusMenuController: StatusMenuPanelController?
     private var settingsWindow: NSWindow?
 
-    static func main() {
-        let app = NSApplication.shared
-        let delegate = SelectionApp()
-        app.delegate = delegate
-        app.setActivationPolicy(.accessory)
-        app.run()
-    }
-
     func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.accessory)
         setupMainMenu()
-        setupStatusItem()
 
         let autoShow = UserDefaults.standard.object(forKey: "autoShowEnabled") as? Bool ?? true
         monitor.setEnabled(autoShow)
@@ -54,49 +68,9 @@ final class SelectionApp: NSObject, NSApplicationDelegate {
         monitor.stop()
     }
 
-    private func setupStatusItem() {
-        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        if let button = item.button {
-            button.image = NSImage(systemSymbolName: "character.cursor.ibeam", accessibilityDescription: "Selection")
-            button.target = self
-            button.action = #selector(toggleStatusMenu)
-        }
-
-        statusMenuController = StatusMenuPanelController(
-            monitor: monitor,
-            onTriggerManual: { [weak self] in
-                self?.statusMenuController?.dismiss()
-                DispatchQueue.main.async {
-                    self?.triggerManual()
-                }
-            },
-            onPermissionAction: { [weak self] in
-                self?.statusMenuController?.dismiss()
-                self?.handlePermissionClick()
-            },
-            onOpenSettings: { [weak self] in
-                self?.statusMenuController?.dismiss()
-                self?.openSettings()
-            },
-            onCheckUpdates: { [weak self] in
-                self?.statusMenuController?.dismiss()
-                UpdateChecker.check(repo: "passs0/Selection", appName: "Selection")
-            },
-            onQuit: { [weak self] in
-                self?.statusMenuController?.dismiss()
-                self?.quitApp()
-            }
-        )
-        self.statusItem = item
-    }
-
-    @objc private func toggleStatusMenu() {
-        guard let button = statusItem?.button, let controller = statusMenuController else { return }
-        if controller.isVisible {
-            controller.dismiss()
-        } else {
-            monitor.refreshAccessibilityStatus()
-            controller.show(relativeTo: button)
+    func triggerManualFromMenu() {
+        DispatchQueue.main.async { [weak self] in
+            self?.triggerManual()
         }
     }
 
@@ -104,7 +78,7 @@ final class SelectionApp: NSObject, NSApplicationDelegate {
         monitor.triggerManualSelectionAtCursor()
     }
 
-    @objc private func handlePermissionClick() {
+    @objc func handlePermissionClick() {
         monitor.refreshAccessibilityStatus()
         if !monitor.isAccessibilityGranted {
             monitor.requestAccessibilityPermission()
@@ -113,7 +87,7 @@ final class SelectionApp: NSObject, NSApplicationDelegate {
         }
     }
 
-    @objc private func openSettings() {
+    @objc func openSettings() {
         if settingsWindow == nil {
             let view = SettingsView(monitor: monitor)
             let hosting = NSHostingController(rootView: view)
@@ -132,7 +106,7 @@ final class SelectionApp: NSObject, NSApplicationDelegate {
         UpdateChecker.check(repo: "passs0/Selection", appName: "Selection")
     }
 
-    @objc private func quitApp() {
+    @objc func quitApp() {
         NSApp.terminate(nil)
     }
 
@@ -178,126 +152,6 @@ final class SelectionApp: NSObject, NSApplicationDelegate {
 
         NSApp.mainMenu = mainMenu
         NSApp.windowsMenu = windowMenu
-    }
-}
-
-@MainActor
-private final class StatusMenuPanelController {
-    private let panel: NSPanel
-    private let hostingView: NSHostingView<StatusBarMenuView>
-    private weak var anchorButton: NSStatusBarButton?
-    private var clickOutsideMonitor: Any?
-    private var keyMonitor: Any?
-    private var appActivateObserver: NSObjectProtocol?
-
-    var isVisible: Bool { panel.isVisible }
-
-    init(
-        monitor: SelectionMonitor,
-        onTriggerManual: @escaping () -> Void,
-        onPermissionAction: @escaping () -> Void,
-        onOpenSettings: @escaping () -> Void,
-        onCheckUpdates: @escaping () -> Void,
-        onQuit: @escaping () -> Void
-    ) {
-        let rootView = StatusBarMenuView(
-            monitor: monitor,
-            onTriggerManual: onTriggerManual,
-            onPermissionAction: onPermissionAction,
-            onOpenSettings: onOpenSettings,
-            onCheckUpdates: onCheckUpdates,
-            onQuit: onQuit
-        )
-        let hosting = NSHostingView(rootView: rootView)
-        hosting.wantsLayer = true
-        hosting.layer?.backgroundColor = NSColor.clear.cgColor
-        self.hostingView = hosting
-
-        let p = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 320, height: 220),
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
-        )
-        p.isFloatingPanel = true
-        p.level = .popUpMenu
-        p.acceptsMouseMovedEvents = true
-        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
-        p.backgroundColor = .clear
-        p.isOpaque = false
-        p.hasShadow = false
-        p.hidesOnDeactivate = false
-        p.contentView = hosting
-        self.panel = p
-    }
-
-    func show(relativeTo button: NSStatusBarButton) {
-        anchorButton = button
-        button.highlight(true)
-        hostingView.layoutSubtreeIfNeeded()
-        let size = hostingView.fittingSize
-        let buttonFrame = button.window?.convertToScreen(button.convert(button.bounds, to: nil)) ?? .zero
-        let screen = NSScreen.screens.first(where: { $0.frame.contains(buttonFrame.origin) }) ?? NSScreen.main
-        let visibleFrame = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-
-        // Align panel's visible left edge with the status item button, keeping 20pt glass padding
-        var originX = buttonFrame.minX - 20
-        originX = max(visibleFrame.minX - 12, min(originX, visibleFrame.maxX - size.width + 12))
-        let originY = buttonFrame.minY - size.height + 16
-
-        panel.setFrame(NSRect(x: round(originX), y: round(originY), width: size.width, height: size.height), display: true)
-        panel.orderFrontRegardless()
-        installMonitors()
-    }
-
-    func dismiss() {
-        removeMonitors()
-        anchorButton?.highlight(false)
-        anchorButton = nil
-        panel.orderOut(nil)
-    }
-
-    private func installMonitors() {
-        removeMonitors()
-        clickOutsideMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-            let loc = NSEvent.mouseLocation
-            Task { @MainActor [weak self] in
-                guard let self, self.panel.isVisible else { return }
-                if let btn = self.anchorButton,
-                   let btnFrame = btn.window?.convertToScreen(btn.convert(btn.bounds, to: nil)),
-                   btnFrame.contains(loc) {
-                    return
-                }
-                let visiblePanelFrame = self.panel.frame.insetBy(dx: 20, dy: 20)
-                if !visiblePanelFrame.contains(loc) {
-                    self.dismiss()
-                }
-            }
-        }
-        keyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            if event.keyCode == 53 { // Escape
-                Task { @MainActor [weak self] in
-                    self?.dismiss()
-                }
-            }
-        }
-        appActivateObserver = NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.didActivateApplicationNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                if self?.panel.isVisible == true {
-                    self?.dismiss()
-                }
-            }
-        }
-    }
-
-    private func removeMonitors() {
-        if let m = clickOutsideMonitor { NSEvent.removeMonitor(m); clickOutsideMonitor = nil }
-        if let m = keyMonitor { NSEvent.removeMonitor(m); keyMonitor = nil }
-        if let o = appActivateObserver { NSWorkspace.shared.notificationCenter.removeObserver(o); appActivateObserver = nil }
     }
 }
 
@@ -384,17 +238,6 @@ private struct StatusBarMenuView: View {
         .padding(.vertical, 8)
         .frame(minWidth: 276)
         .fixedSize()
-        .background {
-            if #available(macOS 26.0, *) {
-                Color.clear
-                    .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            } else {
-                VibrancyNSView(cornerRadius: 18, isCapsule: false)
-            }
-        }
-        .padding(20)
-        .fixedSize()
-        .environment(\.controlActiveState, .active)
     }
 }
 
