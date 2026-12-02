@@ -298,6 +298,17 @@ private struct StatusBarMenuView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
+            Text("Selection")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 8)
+                .padding(.top, 4)
+                .padding(.bottom, 4)
+
+            Divider()
+                .padding(.vertical, 3)
+                .padding(.horizontal, 6)
+
             StatusMenuRow(
                 icon: "cursorarrow.click",
                 title: "Auto-Show on Text Selection",
