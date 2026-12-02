@@ -267,7 +267,8 @@ private final class StatusMenuPanelController {
                    btnFrame.contains(loc) {
                     return
                 }
-                if !self.panel.frame.contains(loc) {
+                let visiblePanelFrame = self.panel.frame.insetBy(dx: 20, dy: 20)
+                if !visiblePanelFrame.contains(loc) {
                     self.dismiss()
                 }
             }
