@@ -532,15 +532,14 @@ struct HoverHighlightButtonStyle: ButtonStyle {
     @State private var isHovered = false
 
     func makeBody(configuration: Configuration) -> some View {
-        let active = isHovered || configuration.isPressed
         let defaultForeground: AnyShapeStyle = restingForeground.map { AnyShapeStyle($0) } ?? AnyShapeStyle(.primary)
         configuration.label
-            .foregroundStyle(active ? AnyShapeStyle(.white) : defaultForeground)
+            .foregroundStyle(defaultForeground)
             .background {
                 if configuration.isPressed {
-                    shape.fill(Color.accentColor.opacity(0.85))
+                    shape.fill(Color.primary.opacity(restingFill != nil ? 0.22 : 0.16))
                 } else if isHovered {
-                    shape.fill(Color.accentColor)
+                    shape.fill(Color.primary.opacity(restingFill != nil ? 0.14 : 0.09))
                 } else if let restingFill {
                     shape.fill(restingFill)
                 }
