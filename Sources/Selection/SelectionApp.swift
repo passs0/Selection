@@ -368,7 +368,8 @@ private struct StatusBarMenuView: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 8)
-        .frame(width: 276)
+        .frame(minWidth: 276)
+        .fixedSize()
         .background {
             if #available(macOS 26.0, *) {
                 Color.clear
