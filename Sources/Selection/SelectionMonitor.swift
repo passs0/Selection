@@ -44,6 +44,8 @@ final class SelectionMonitor: ObservableObject {
 
     private var mouseDownLocation: NSPoint?
     private var mouseDownDragChangeCount: Int = 0
+    private var mouseDownWindowFrame: NSRect?
+    private var mouseDownWasNonTextChrome: Bool = false
     private var isEnabled: Bool = true
     private var pendingWorkItem: DispatchWorkItem?
     private var scrollSettleWorkItem: DispatchWorkItem?
@@ -82,9 +84,18 @@ final class SelectionMonitor: ObservableObject {
                 guard let self else { return }
                 self.mouseDownLocation = loc
                 self.mouseDownDragChangeCount = dragCount
+                self.mouseDownWindowFrame = nil
+                self.mouseDownWasNonTextChrome = false
                 if !self.isClickInsideOurWindows(loc) {
                     self.clearTracking()
                     self.onDismissRequested?()
+                    if self.isAccessibilityGranted,
+                       let frontApp = NSWorkspace.shared.frontmostApplication,
+                       frontApp.bundleIdentifier != Bundle.main.bundleIdentifier {
+                        let winFrame = self.readFrontmostWindowFrame(for: frontApp)
+                        self.mouseDownWindowFrame = winFrame
+                        self.mouseDownWasNonTextChrome = self.isNonTextDragTarget(at: loc, frontApp: frontApp, windowFrame: winFrame)
+                    }
                 }
             }
         }
@@ -111,6 +122,15 @@ final class SelectionMonitor: ObservableObject {
 
                 // Trigger on drag-select, double/triple-click, or single-click in an empty text box
                 if dragDistance > 6 || clickCount >= 2 {
+                    if dragDistance > 6 {
+                        if self.mouseDownWasNonTextChrome { return }
+                        if let downWin = self.mouseDownWindowFrame,
+                           let frontApp = NSWorkspace.shared.frontmostApplication,
+                           let upWin = self.readFrontmostWindowFrame(for: frontApp),
+                           downWin != upWin {
+                            return
+                        }
+                    }
                     let anchorFallback: NSPoint
                     if dragDistance > 6, let down = self.mouseDownLocation {
                         anchorFallback = NSPoint(
@@ -380,8 +400,10 @@ final class SelectionMonitor: ObservableObject {
             return
         }
 
-        // 2. Fallback: simulate Cmd+C and restore pasteboard (only if Copy is actually enabled in frontmost app!)
-        if isAccessibilityGranted && isCopyEnabled(for: frontApp) {
+        // 2. Fallback: simulate Cmd+C and restore pasteboard (only if Copy is actually enabled
+        // and the focused element doesn't already expose an empty AXSelectedText!)
+        if isAccessibilityGranted && isCopyEnabled(for: frontApp) &&
+           (allowClipboardFallback || !focusedElementHasEmptyAXSelection(for: frontApp)) {
             isReadingSelection = true
             readSelectionViaCopyFallback(frontApp: frontApp, mouseLocation: mouseLocation) { [weak self] copiedEvent in
                 guard let self else { return }
@@ -888,6 +910,51 @@ final class SelectionMonitor: ObservableObject {
         }
         let appKitY = primaryHeight - axPos.y - axSize.height
         return NSRect(x: axPos.x, y: appKitY, width: axSize.width, height: axSize.height)
+    }
+
+    private func isNonTextDragTarget(at appKitPoint: NSPoint, frontApp: NSRunningApplication, windowFrame: NSRect?) -> Bool {
+        if let windowFrame {
+            // Clicking on the window resize border (within 8pt of edge) or outside the window
+            if !windowFrame.insetBy(dx: 8, dy: 8).contains(appKitPoint) {
+                return true
+            }
+        }
+        guard let primaryHeight = Self.primaryScreenHeightStatic() else { return false }
+        let appElement = AXUIElementCreateApplication(frontApp.processIdentifier)
+        var hitRef: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(appElement, Float(appKitPoint.x), Float(primaryHeight - appKitPoint.y), &hitRef) == .success,
+              let hitEl = hitRef else {
+            return false
+        }
+        var roleRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(hitEl, kAXRoleAttribute as CFString, &roleRef) == .success,
+              let role = roleRef as? String else {
+            return false
+        }
+        let nonTextChromeRoles: Set<String> = [
+            "AXScrollBar", "AXValueIndicator", "AXSplitter", "AXGrowArea",
+            "AXButton", "AXSlider", "AXTab", "AXToolbar", "AXTitleBar",
+            "AXImage", "AXRow", "AXCell", "AXOutline", "AXTable", "AXList",
+            "AXMenuBar", "AXMenu", "AXCheckBox", "AXRadioButton",
+            "AXPopUpButton", "AXDisclosureTriangle"
+        ]
+        return nonTextChromeRoles.contains(role)
+    }
+
+    private func focusedElementHasEmptyAXSelection(for frontApp: NSRunningApplication) -> Bool {
+        let appElement = AXUIElementCreateApplication(frontApp.processIdentifier)
+        var focusedRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(appElement, kAXFocusedUIElementAttribute as CFString, &focusedRef) == .success,
+              let focused = focusedRef else {
+            return false
+        }
+        let el = focused as! AXUIElement
+        var selectedRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(el, kAXSelectedTextAttribute as CFString, &selectedRef) == .success,
+              let sel = selectedRef as? String else {
+            return false
+        }
+        return sel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private func isCopyEnabled(for frontApp: NSRunningApplication) -> Bool {
