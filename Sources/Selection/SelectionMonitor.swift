@@ -400,10 +400,9 @@ final class SelectionMonitor: ObservableObject {
             return
         }
 
-        // 2. Fallback: simulate Cmd+C and restore pasteboard (only if Copy is actually enabled
-        // and the focused element doesn't already expose an empty AXSelectedText!)
-        if isAccessibilityGranted && isCopyEnabled(for: frontApp) &&
-           (allowClipboardFallback || !focusedElementHasEmptyAXSelection(for: frontApp)) {
+        // 2. Fallback: simulate Cmd+C and restore pasteboard ONLY on explicit manual trigger
+        // (never automatically on mouse-up, which can beep or interfere with resize / drag-and-drop)
+        if allowClipboardFallback && isAccessibilityGranted && isCopyEnabled(for: frontApp) {
             isReadingSelection = true
             readSelectionViaCopyFallback(frontApp: frontApp, mouseLocation: mouseLocation) { [weak self] copiedEvent in
                 guard let self else { return }
